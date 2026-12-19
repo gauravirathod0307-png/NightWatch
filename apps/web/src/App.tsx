@@ -1,20 +1,40 @@
-
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 
 import {
   checkApiHealth,
   getSystemInfo,
   getRepositories,
+  lookupRepositoryByUrl,
+  getSonarQubeStatus,
+  getSonarQubeAnalysis,
+  createSonarQubeProject,
+  getPriorityQueue,
+  updateIssueStatus,
+  getTirionStatus,
+  getTirionRuns,
+  runTirionFix,
+  getOmegaStatus,
+  getOmegaWorkflows,
+  startOmegaWorkflow,
+  resumeOmegaWorkflow,
   type HealthResponse,
   type SystemResponse,
+  type Repository,
   type RepositoryResponse,
+  type SonarQubeStatusResponse,
+  type SonarQubeAnalysisResponse,
+  type PriorityQueueResponse,
+  type TrackedIssueStatus,
+  type TirionStatusResponse,
+  type TirionRunRecord,
+  type OmegaStatusResponse,
+  type OmegaWorkflow,
 } from "./services/api";
 
 import {
   Activity,
   AlertTriangle,
-  ArrowUpRight,
   Bell,
   Bot,
   CheckCircle2,
@@ -24,12 +44,15 @@ import {
   Code2,
   GitBranch,
   LayoutDashboard,
+  Link2,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
   Terminal,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -106,6 +129,55 @@ const navigation = [
   { name: "Activity Logs", icon: Activity },
 ];
 
+const CONNECTED_REPO_STORAGE_KEY = "nightwatch.connectedRepository";
+
+function readStoredRepository(): Repository | null {
+  try {
+    const raw = window.localStorage.getItem(CONNECTED_REPO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Repository>;
+    if (
+      typeof parsed.id === "number" &&
+      typeof parsed.fullName === "string" &&
+      typeof parsed.name === "string" &&
+      typeof parsed.owner === "string" &&
+      typeof parsed.url === "string"
+    ) {
+      return parsed as Repository;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function deriveSonarProjectKey(repo: Repository): string {
+  return `${repo.owner}_${repo.name}`;
+}
+
+function formatTechnicalDebt(minutes: number): string {
+  if (!minutes || minutes <= 0) return "0 min";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const remaining = minutes % 60;
+  return remaining > 0 ? `${hours}h ${remaining}m` : `${hours}h`;
+}
+
+function formatIssueType(type: string): string {
+  switch (type.toUpperCase()) {
+    case "BUG":
+      return "Bug";
+    case "VULNERABILITY":
+      return "Vulnerability";
+    case "CODE_SMELL":
+      return "Code Smell";
+    case "SECURITY_HOTSPOT":
+      return "Security Hotspot";
+    default:
+      return type;
+  }
+}
+
 function App() {
   // Navigation state
   const [active, setActive] = useState("Overview");
@@ -117,29 +189,316 @@ function App() {
   const [systemInfo, setSystemInfo] =
     useState<SystemResponse | null>(null);
 
+  // GitHub repository data (fetched from real backend API)
   const [repositoryData, setRepositoryData] =
     useState<RepositoryResponse | null>(null);
+
+  const [repositoriesLoading, setRepositoriesLoading] =
+    useState<boolean>(true);
+
+  const [repositoriesError, setRepositoriesError] =
+    useState<string | null>(null);
+
+  // Repository picker modal state
+  const [isRepoModalOpen, setIsRepoModalOpen] =
+    useState<boolean>(false);
+
+  const [repoModalTab, setRepoModalTab] =
+    useState<"url" | "account">("url");
+
+  const [repoUrlInput, setRepoUrlInput] = useState<string>("");
+  const [repoLookupLoading, setRepoLookupLoading] = useState<boolean>(false);
+  const [repoLookupError, setRepoLookupError] = useState<string | null>(null);
+
+  const [repoSearch, setRepoSearch] = useState<string>("");
+
+  // Only the repository the user explicitly connected for analysis
+  const [connectedRepository, setConnectedRepository] =
+    useState<Repository | null>(() => readStoredRepository());
+
+  const filteredRepositories =
+    repositoryData?.repositories.filter((repo) => {
+      const query = repoSearch.trim().toLowerCase();
+      if (!query) return true;
+      return (
+        repo.name.toLowerCase().includes(query) ||
+        repo.owner.toLowerCase().includes(query) ||
+        (repo.description ?? "").toLowerCase().includes(query) ||
+        (repo.language ?? "").toLowerCase().includes(query)
+      );
+    }) ?? [];
 
   const [apiError, setApiError] =
     useState<string | null>(null);
 
-  // Fetch real backend information
+  // Live SonarQube state
+  const [sonarStatus, setSonarStatus] =
+    useState<SonarQubeStatusResponse | null>(null);
+
+  const [sonarAnalysis, setSonarAnalysis] =
+    useState<SonarQubeAnalysisResponse | null>(null);
+
+  const [sonarProjectKeyInput, setSonarProjectKeyInput] =
+    useState<string>("");
+
+  const [sonarLoading, setSonarLoading] = useState<boolean>(true);
+  const [sonarError, setSonarError] = useState<string | null>(null);
+  const [sonarCreatingProject, setSonarCreatingProject] =
+    useState<boolean>(false);
+  const [sonarNotice, setSonarNotice] = useState<string | null>(null);
+
+  // Phase 3: Prioritized issue queue state
+  const [priorityQueue, setPriorityQueue] =
+    useState<PriorityQueueResponse | null>(null);
+  const [updatingIssueKey, setUpdatingIssueKey] = useState<string | null>(null);
+
+  // Phase 4: Tirion coding agent state
+  const [tirionStatus, setTirionStatus] =
+    useState<TirionStatusResponse | null>(null);
+  const [tirionRuns, setTirionRuns] = useState<TirionRunRecord[]>([]);
+  const [fixingIssueKey, setFixingIssueKey] = useState<string | null>(null);
+  const [tirionMessage, setTirionMessage] = useState<string | null>(null);
+  const [tirionError, setTirionError] = useState<string | null>(null);
+
+  const loadTirionInfo = useCallback(async () => {
+    try {
+      const [status, runsData] = await Promise.all([
+        getTirionStatus(),
+        getTirionRuns(),
+      ]);
+      setTirionStatus(status);
+      setTirionRuns(runsData.runs);
+    } catch {
+      setTirionStatus(null);
+    }
+  }, []);
+
+  const handleRunTirionFix = async (issueKey: string) => {
+    const projectKey = priorityQueue?.projectKey || sonarAnalysis?.projectKey;
+    if (!projectKey) return;
+
+    setFixingIssueKey(issueKey);
+    setTirionMessage(null);
+    setTirionError(null);
+
+    try {
+      const run = await runTirionFix({ projectKey, issueKey });
+      setTirionRuns((prev) => [run, ...prev.filter((r) => r.runId !== run.runId)]);
+      setTirionMessage(
+        `Tirion finished attempt ${run.attemptNumber}/${run.maxAttempts} on branch ${run.branchName} (${run.status}).`
+      );
+      await loadSonarQubeData(projectKey);
+    } catch (error) {
+      setTirionError(
+        error instanceof Error
+          ? error.message
+          : "Unable to run Tirion fix agent."
+      );
+    } finally {
+      setFixingIssueKey(null);
+      void loadTirionInfo();
+    }
+  };
+
+  const loadSonarQubeData = useCallback(async (projectKeyOverride?: string) => {
+    setSonarLoading(true);
+    setSonarError(null);
+    setSonarNotice(null);
+    setSonarAnalysis(null);
+    setPriorityQueue(null);
+
+    try {
+      const status = await getSonarQubeStatus();
+      setSonarStatus(status);
+
+      if (!status.connected) {
+        setSonarError(status.message);
+        return;
+      }
+
+      const keyToFetch =
+        projectKeyOverride?.trim() || status.defaultProjectKey || "";
+
+      if (!keyToFetch) {
+        setSonarError(
+          "Connected to SonarQube, but no project key is set. Add SONAR_PROJECT_KEY to .env or enter one below."
+        );
+        return;
+      }
+
+      setSonarProjectKeyInput(keyToFetch);
+
+      const [analysis, queueData] = await Promise.all([
+        getSonarQubeAnalysis(keyToFetch),
+        getPriorityQueue(keyToFetch),
+      ]);
+      setSonarAnalysis(analysis);
+      setPriorityQueue(queueData);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Unable to fetch SonarQube analysis.";
+      setSonarError(message);
+    } finally {
+      setSonarLoading(false);
+    }
+  }, []);
+
+  const handleIssueStatusChange = async (
+    issueKey: string,
+    newStatus: TrackedIssueStatus
+  ) => {
+    setUpdatingIssueKey(issueKey);
+    try {
+      await updateIssueStatus(issueKey, newStatus);
+      setPriorityQueue((prev) =>
+        prev
+          ? {
+              ...prev,
+              queue: prev.queue.map((item) =>
+                item.key === issueKey
+                  ? { ...item, trackedStatus: newStatus }
+                  : item
+              ),
+            }
+          : prev
+      );
+    } catch (error) {
+      setSonarError(
+        error instanceof Error
+          ? error.message
+          : "Unable to update issue status."
+      );
+    } finally {
+      setUpdatingIssueKey(null);
+    }
+  };
+
+  const handleCreateSonarQubeProject = async () => {
+    if (!connectedRepository) return;
+
+    const projectKey =
+      sonarProjectKeyInput.trim() ||
+      deriveSonarProjectKey(connectedRepository);
+
+    setSonarCreatingProject(true);
+    setSonarError(null);
+    setSonarNotice(null);
+
+    try {
+      const result = await createSonarQubeProject({
+        projectKey,
+        name: connectedRepository.name,
+        visibility: connectedRepository.visibility,
+      });
+
+      setSonarNotice(result.message);
+      await loadSonarQubeData(result.projectKey);
+    } catch (error) {
+      setSonarError(
+        error instanceof Error
+          ? error.message
+          : "Unable to create SonarQube project."
+      );
+    } finally {
+      setSonarCreatingProject(false);
+    }
+  };
+
+  const handleConnectRepository = (repository: Repository) => {
+    setConnectedRepository(repository);
+    try {
+      window.localStorage.setItem(
+        CONNECTED_REPO_STORAGE_KEY,
+        JSON.stringify(repository)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    setIsRepoModalOpen(false);
+    setRepoSearch("");
+    setRepoLookupError(null);
+  };
+
+  const handleDisconnectRepository = () => {
+    setConnectedRepository(null);
+    try {
+      window.localStorage.removeItem(CONNECTED_REPO_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleConnectByUrl = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+
+    const trimmed = repoUrlInput.trim();
+    if (!trimmed) {
+      setRepoLookupError(
+        "Paste a GitHub repository URL (e.g. https://github.com/owner/repo) or owner/repo."
+      );
+      return;
+    }
+
+    setRepoLookupLoading(true);
+    setRepoLookupError(null);
+
+    try {
+      const result = await lookupRepositoryByUrl(trimmed);
+      handleConnectRepository(result.repository);
+      setRepoUrlInput("");
+    } catch (error) {
+      setRepoLookupError(
+        error instanceof Error
+          ? error.message
+          : "Unable to find that GitHub repository."
+      );
+    } finally {
+      setRepoLookupLoading(false);
+    }
+  };
+
+  const openRepoModal = () => {
+    setRepoLookupError(null);
+    setIsRepoModalOpen(true);
+  };
+
+  // Fetch GitHub repositories from the backend API
+  const loadRepositories = useCallback(async () => {
+    setRepositoriesLoading(true);
+    setRepositoriesError(null);
+
+    try {
+      const repositories = await getRepositories();
+      setRepositoryData(repositories);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Unable to load repositories from GitHub.";
+      setRepositoriesError(message);
+    } finally {
+      setRepositoriesLoading(false);
+    }
+  }, []);
+
+  // Fetch real backend health and system status every 10 seconds
   useEffect(() => {
     let mounted = true;
 
-    const loadDashboardData = async () => {
+    const loadSystemStatus = async () => {
       try {
-        const [health, system, repositories] =
-          await Promise.all([
-            checkApiHealth(),
-            getSystemInfo(),
-            getRepositories(),
-          ]);
+        const [health, system] = await Promise.all([
+          checkApiHealth(),
+          getSystemInfo(),
+        ]);
 
         if (mounted) {
           setApiHealth(health);
           setSystemInfo(system);
-          setRepositoryData(repositories);
           setApiError(null);
         }
       } catch {
@@ -151,16 +510,119 @@ function App() {
       }
     };
 
-    loadDashboardData();
+    loadSystemStatus();
 
-    // Refresh backend information every 10 seconds.
-    const interval = setInterval(loadDashboardData, 10000);
+    const interval = setInterval(loadSystemStatus, 10000);
 
     return () => {
       mounted = false;
       clearInterval(interval);
     };
   }, []);
+
+  // Fetch GitHub repositories once on load (use Refresh button to reload)
+  useEffect(() => {
+    void loadRepositories();
+  }, [loadRepositories]);
+
+  // Fetch SonarQube status and analysis for the connected repository
+  useEffect(() => {
+    const projectKey = connectedRepository
+      ? deriveSonarProjectKey(connectedRepository)
+      : undefined;
+    void loadSonarQubeData(projectKey).catch(() => {});
+  }, [connectedRepository, loadSonarQubeData]);
+
+  // Phase 5: Omega orchestrator state
+  const [omegaStatus, setOmegaStatus] =
+    useState<OmegaStatusResponse | null>(null);
+  const [omegaWorkflows, setOmegaWorkflows] = useState<OmegaWorkflow[]>([]);
+  const [omegaRunning, setOmegaRunning] = useState<boolean>(false);
+  const [omegaError, setOmegaError] = useState<string | null>(null);
+
+  const loadOmegaInfo = useCallback(async () => {
+    try {
+      const [status, workflowsData] = await Promise.all([
+        getOmegaStatus(),
+        getOmegaWorkflows(),
+      ]);
+      setOmegaStatus(status);
+      setOmegaWorkflows(workflowsData.workflows);
+    } catch {
+      setOmegaStatus(null);
+    }
+  }, []);
+
+  const handleStartOmegaPlan = async () => {
+    const projectKey =
+      priorityQueue?.projectKey ||
+      sonarAnalysis?.projectKey ||
+      sonarProjectKeyInput.trim();
+    if (!projectKey) {
+      setOmegaError("Connect a repository or enter a SonarQube project key first.");
+      return;
+    }
+
+    setOmegaRunning(true);
+    setOmegaError(null);
+    try {
+      const result = await startOmegaWorkflow({ projectKey, mode: "plan" });
+      setOmegaWorkflows((prev) => [
+        result.workflow,
+        ...prev.filter((w) => w.workflowId !== result.workflow.workflowId),
+      ]);
+    } catch (error) {
+      setOmegaError(
+        error instanceof Error
+          ? error.message
+          : "Unable to start Omega workflow."
+      );
+    } finally {
+      setOmegaRunning(false);
+      void loadOmegaInfo();
+    }
+  };
+
+  const handleResumeOmegaWorkflow = async (workflowId: string) => {
+    setOmegaRunning(true);
+    setOmegaError(null);
+    try {
+      const workflow = await resumeOmegaWorkflow(workflowId);
+      setOmegaWorkflows((prev) => [
+        workflow,
+        ...prev.filter((w) => w.workflowId !== workflow.workflowId),
+      ]);
+    } catch (error) {
+      setOmegaError(
+        error instanceof Error
+          ? error.message
+          : "Unable to resume Omega workflow."
+      );
+    } finally {
+      setOmegaRunning(false);
+      void loadOmegaInfo();
+    }
+  };
+
+  // Fetch live Tirion CLI status and run history once on load
+  useEffect(() => {
+    void loadTirionInfo();
+    void loadOmegaInfo();
+  }, [loadTirionInfo, loadOmegaInfo]);
+
+  // Close the repository modal with Escape
+  useEffect(() => {
+    if (!isRepoModalOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsRepoModalOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isRepoModalOpen]);
 
   return (
     <div className="app-shell">
@@ -319,9 +781,13 @@ function App() {
               </p>
             </div>
 
-            <button className="primary-button">
+            <button
+              type="button"
+              className="primary-button"
+              onClick={openRepoModal}
+            >
               <Plus size={17} />
-              Connect repository
+              {connectedRepository ? "Change repository" : "Connect repository"}
             </button>
 
           </motion.div>
@@ -364,20 +830,28 @@ function App() {
               </div>
 
               <div className="stat-value">
-                {repositoryData
-                  ? String(repositoryData.total).padStart(2, "0")
+                {connectedRepository
+                  ? "01"
+                  : repositoryData
+                  ? "00"
+                  : repositoriesError
+                  ? "!"
                   : "--"}
               </div>
 
               <div className="stat-foot">
-                {repositoryData
-                  ? "Connected repositories"
+                {connectedRepository
+                  ? `Connected · ${repositoryData?.total ?? 0} available`
+                  : repositoryData
+                  ? `${repositoryData.total} available to connect`
+                  : repositoriesError
+                  ? "Error loading repositories"
                   : "Loading repository data"}
               </div>
 
             </motion.div>
 
-            {/* DEMO METRIC */}
+            {/* DEBT ISSUES — LIVE FROM SONARQUBE WHEN AVAILABLE */}
             <motion.div
               className="stat-card"
               initial={{ opacity: 0, y: 15 }}
@@ -392,10 +866,22 @@ function App() {
                 </div>
               </div>
 
-              <div className="stat-value">124</div>
+              <div className="stat-value">
+                {sonarAnalysis && sonarAnalysis.analyzed
+                  ? sonarAnalysis.totalIssues ?? 0
+                  : sonarLoading
+                  ? "--"
+                  : "—"}
+              </div>
 
               <div className="stat-foot">
-                Demo metric · Not yet connected
+                {sonarAnalysis && sonarAnalysis.analyzed
+                  ? `Live SonarQube · ${sonarAnalysis.measures.bugs ?? 0} bugs, ${sonarAnalysis.measures.vulnerabilities ?? 0} vuln`
+                  : sonarAnalysis && !sonarAnalysis.analyzed
+                  ? "Not scanned by SonarQube yet"
+                  : sonarError
+                  ? "SonarQube not ready yet"
+                  : "Loading SonarQube analysis"}
               </div>
 
             </motion.div>
@@ -423,7 +909,7 @@ function App() {
 
             </motion.div>
 
-            {/* DEMO METRIC */}
+            {/* TECHNICAL DEBT — LIVE FROM SONARQUBE WHEN AVAILABLE */}
             <motion.div
               className="stat-card"
               initial={{ opacity: 0, y: 15 }}
@@ -432,23 +918,351 @@ function App() {
             >
 
               <div className="stat-top">
-                <span>Time recovered</span>
+                <span>Technical debt</span>
                 <div className="stat-icon amber">
                   <Clock3 size={19} />
                 </div>
               </div>
 
               <div className="stat-value">
-                32.5<span className="unit">h</span>
+                {sonarAnalysis &&
+                sonarAnalysis.analyzed &&
+                sonarAnalysis.measures.technicalDebtMinutes !== null
+                  ? formatTechnicalDebt(
+                      sonarAnalysis.measures.technicalDebtMinutes
+                    )
+                  : sonarLoading
+                  ? "--"
+                  : "—"}
               </div>
 
               <div className="stat-foot">
-                Demo metric · Not yet connected
+                {sonarAnalysis && sonarAnalysis.analyzed
+                  ? `Live SonarQube · ${sonarAnalysis.measures.codeSmells ?? 0} code smells`
+                  : sonarAnalysis && !sonarAnalysis.analyzed
+                  ? "Awaiting first code scan"
+                  : "Estimated remediation effort"}
               </div>
 
             </motion.div>
 
           </div>
+
+          {/* CONNECTED REPOSITORY (SINGLE ACTIVE TARGET) */}
+          <section
+            id="repositories"
+            className="panel repositories-panel"
+          >
+
+            <div className="panel-heading">
+              <div>
+                <h3>Connected repository</h3>
+                <p>
+                  Only the repository you connect here will be analyzed by
+                  NightWatch.
+                </p>
+              </div>
+
+              <div className="repositories-header-actions">
+                <button
+                  type="button"
+                  className="refresh-repositories-button"
+                  onClick={openRepoModal}
+                >
+                  <Plus size={13} />
+                  {connectedRepository
+                    ? "Change repository"
+                    : "Connect repository"}
+                </button>
+
+                <span className="live-label">
+                  <span />
+                  {connectedRepository ? "CONNECTED" : "NOT CONNECTED"}
+                </span>
+              </div>
+            </div>
+
+            {connectedRepository ? (
+              <div className="selected-repository">
+
+                <div className="selected-repository-details">
+                  <span className="selected-label">
+                    ACTIVE TARGET FOR ANALYSIS
+                  </span>
+
+                  <h4>{connectedRepository.fullName}</h4>
+
+                  <p className="selected-repository-description">
+                    {connectedRepository.description ||
+                      "No description provided."}
+                  </p>
+
+                  <div className="selected-repository-meta">
+                    <span
+                      className={`visibility-tag ${connectedRepository.visibility}`}
+                    >
+                      {connectedRepository.visibility}
+                    </span>
+                    <span>Owner: {connectedRepository.owner}</span>
+                    <span>
+                      Language:{" "}
+                      {connectedRepository.language || "Unknown"}
+                    </span>
+                    <span>
+                      Branch: {connectedRepository.defaultBranch}
+                    </span>
+                    <span>★ {connectedRepository.stars}</span>
+                    <span>⑂ {connectedRepository.forks}</span>
+                  </div>
+                </div>
+
+                <div className="selected-repository-actions">
+                  <a
+                    href={connectedRepository.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="selected-github-link"
+                  >
+                    Open on GitHub ↗
+                  </a>
+
+                  <button
+                    type="button"
+                    className="clear-selection-button"
+                    onClick={handleDisconnectRepository}
+                  >
+                    Disconnect
+                  </button>
+                </div>
+
+              </div>
+            ) : (
+              <div className="repository-state empty connected-empty">
+                <GitBranch size={18} />
+                <div>
+                  <strong>No repository connected yet</strong>
+                  <p>
+                    Click &ldquo;Connect repository&rdquo; to pick one of your
+                    GitHub repositories for analysis.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="retry-button connect-empty-button"
+                  onClick={openRepoModal}
+                >
+                  Connect repository
+                </button>
+              </div>
+            )}
+
+          </section>
+
+          {/* SONARQUBE ANALYSIS */}
+          <section className="panel sonarqube-panel">
+            <div className="panel-heading">
+              <div>
+                <h3>SonarQube analysis</h3>
+                <p>
+                  {sonarAnalysis
+                    ? `Project: ${sonarAnalysis.projectKey}`
+                    : sonarStatus?.hostUrl
+                    ? `Host: ${sonarStatus.hostUrl}`
+                    : "Quality Gate, bugs, vulnerabilities, and technical debt"}
+                </p>
+              </div>
+
+              <div className="repositories-header-actions">
+                <span
+                  className={`quality-gate-pill ${
+                    sonarAnalysis && sonarAnalysis.analyzed
+                      ? sonarAnalysis.qualityGate.status.toLowerCase()
+                      : sonarAnalysis && !sonarAnalysis.analyzed
+                      ? "warn"
+                      : "pending"
+                  }`}
+                >
+                  <ShieldCheck size={12} />
+                  {sonarAnalysis && !sonarAnalysis.analyzed
+                    ? "NOT SCANNED YET"
+                    : sonarAnalysis
+                    ? `QUALITY GATE: ${
+                        sonarAnalysis.qualityGate.status === "OK"
+                          ? "PASSED"
+                          : sonarAnalysis.qualityGate.status === "ERROR"
+                          ? "FAILED"
+                          : sonarAnalysis.qualityGate.status
+                      }`
+                    : sonarStatus?.connected
+                    ? "CONNECTED"
+                    : "NOT CONNECTED"}
+                </span>
+
+                <button
+                  type="button"
+                  className="refresh-repositories-button"
+                  onClick={() =>
+                    void loadSonarQubeData(sonarProjectKeyInput || undefined)
+                  }
+                  disabled={sonarLoading}
+                >
+                  <RefreshCw
+                    size={13}
+                    className={sonarLoading ? "spin" : ""}
+                  />
+                  {sonarLoading ? "Analyzing..." : "Refresh"}
+                </button>
+              </div>
+            </div>
+
+            <form
+              className="sonar-project-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void loadSonarQubeData(sonarProjectKeyInput);
+              }}
+            >
+              <input
+                type="text"
+                className="sonar-project-input"
+                placeholder="SonarQube project key (e.g. owner_repo)"
+                value={sonarProjectKeyInput}
+                onChange={(event) => setSonarProjectKeyInput(event.target.value)}
+              />
+              <button
+                type="submit"
+                className="refresh-repositories-button"
+                disabled={sonarLoading}
+              >
+                Load analysis
+              </button>
+            </form>
+
+            {sonarNotice && (
+              <div className="repository-state empty" role="status">
+                <CheckCircle2 size={18} />
+                <div>
+                  <strong>SonarQube project ready</strong>
+                  <p>{sonarNotice}</p>
+                </div>
+              </div>
+            )}
+
+            {sonarLoading && !sonarAnalysis ? (
+              <div className="repository-state" role="status">
+                <RefreshCw size={18} className="spin" />
+                <div>
+                  <strong>Fetching SonarQube analysis...</strong>
+                  <p>
+                    Checking Quality Gate, measures, and unresolved issues.
+                  </p>
+                </div>
+              </div>
+            ) : sonarError ? (
+              <div className="repository-state error" role="alert">
+                <AlertTriangle size={18} />
+                <div>
+                  <strong>SonarQube analysis unavailable</strong>
+                  <p>{sonarError}</p>
+                </div>
+                <div className="selected-repository-actions">
+                  {connectedRepository &&
+                    sonarStatus?.connected &&
+                    sonarError.toLowerCase().includes("not found") && (
+                      <button
+                        type="button"
+                        className="retry-button connect-empty-button"
+                        onClick={() => void handleCreateSonarQubeProject()}
+                        disabled={sonarCreatingProject}
+                      >
+                        {sonarCreatingProject
+                          ? "Creating..."
+                          : "Create in SonarQube"}
+                      </button>
+                    )}
+
+                  <button
+                    type="button"
+                    className="retry-button"
+                    onClick={() =>
+                      void loadSonarQubeData(sonarProjectKeyInput || undefined)
+                    }
+                  >
+                    Retry
+                  </button>
+                </div>
+              </div>
+            ) : sonarAnalysis && !sonarAnalysis.analyzed ? (
+              <div className="repository-state empty" role="status">
+                <AlertTriangle size={18} />
+                <div>
+                  <strong>No code scan has run on this repository yet</strong>
+                  <p>
+                    {sonarAnalysis.message} NightWatch intentionally does not
+                    show <code>0 bugs</code> until SonarQube actually scans the
+                    source code.
+                  </p>
+                </div>
+              </div>
+            ) : sonarAnalysis ? (
+              <div className="sonar-metrics-grid">
+                <div className="sonar-metric">
+                  <span>Bugs</span>
+                  <strong>{sonarAnalysis.measures.bugs ?? "N/A"}</strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Vulnerabilities</span>
+                  <strong>
+                    {sonarAnalysis.measures.vulnerabilities ?? "N/A"}
+                  </strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Code smells</span>
+                  <strong>{sonarAnalysis.measures.codeSmells ?? "N/A"}</strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Security hotspots</span>
+                  <strong>
+                    {sonarAnalysis.measures.securityHotspots ?? "N/A"}
+                  </strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Technical debt</span>
+                  <strong>
+                    {sonarAnalysis.measures.technicalDebtMinutes !== null
+                      ? formatTechnicalDebt(
+                          sonarAnalysis.measures.technicalDebtMinutes
+                        )
+                      : "N/A"}
+                  </strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Coverage</span>
+                  <strong>
+                    {sonarAnalysis.measures.coverage !== null
+                      ? `${sonarAnalysis.measures.coverage}%`
+                      : "N/A"}
+                  </strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Duplications</span>
+                  <strong>
+                    {sonarAnalysis.measures.duplications !== null
+                      ? `${sonarAnalysis.measures.duplications}%`
+                      : "N/A"}
+                  </strong>
+                </div>
+                <div className="sonar-metric">
+                  <span>Lines of code</span>
+                  <strong>
+                    {sonarAnalysis.measures.linesOfCode !== null
+                      ? sonarAnalysis.measures.linesOfCode.toLocaleString()
+                      : "N/A"}
+                  </strong>
+                </div>
+              </div>
+            ) : null}
+          </section>
 
           {/* CHART AND AGENTS */}
           <div className="content-grid">
@@ -575,10 +1389,22 @@ function App() {
 
                   <div className="agent-info">
                     <strong>Omega Orchestrator</strong>
-                    <span>Workflow coordinator</span>
+                    <span>
+                      {omegaStatus?.available
+                        ? `v${omegaStatus.coreVersion} · ${omegaWorkflows.length} workflow${
+                            omegaWorkflows.length === 1 ? "" : "s"
+                          }`
+                        : "Checking Omega packages..."}
+                    </span>
                   </div>
 
-                  <span className="status-pill ready">Ready</span>
+                  <span
+                    className={`status-pill ${
+                      omegaStatus?.available ? "ready" : "idle"
+                    }`}
+                  >
+                    {omegaStatus?.available ? "Ready" : "Offline"}
+                  </span>
                 </div>
 
                 <div className="agent-row">
@@ -600,11 +1426,21 @@ function App() {
                   </div>
 
                   <div className="agent-info">
-                    <strong>Fix Agent</strong>
-                    <span>Tirion integration</span>
+                    <strong>Fix Agent (Tirion)</strong>
+                    <span>
+                      {tirionStatus?.installed
+                        ? tirionStatus.version ?? "CLI ready"
+                        : "Tirion CLI not detected"}
+                    </span>
                   </div>
 
-                  <span className="status-pill idle">Idle</span>
+                  <span
+                    className={`status-pill ${
+                      tirionStatus?.installed ? "ready" : "idle"
+                    }`}
+                  >
+                    {tirionStatus?.installed ? "Ready" : "Offline"}
+                  </span>
                 </div>
 
                 <div className="agent-row">
@@ -622,9 +1458,74 @@ function App() {
 
               </div>
 
+              <div className="omega-controls">
+                <button
+                  type="button"
+                  className="fix-tirion-button"
+                  disabled={!omegaStatus?.available || omegaRunning}
+                  onClick={() => void handleStartOmegaPlan()}
+                >
+                  {omegaRunning ? "Running workflow..." : "Run Omega workflow (Plan)"}
+                </button>
+
+                {omegaWorkflows[0] && omegaWorkflows[0].status === "failed" && (
+                  <button
+                    type="button"
+                    className="retry-button"
+                    disabled={omegaRunning}
+                    onClick={() =>
+                      void handleResumeOmegaWorkflow(
+                        omegaWorkflows[0].workflowId
+                      )
+                    }
+                  >
+                    Resume last
+                  </button>
+                )}
+              </div>
+
+              {omegaError && (
+                <div className="repository-inline-error" role="alert">
+                  <span>{omegaError}</span>
+                </div>
+              )}
+
+              {omegaWorkflows[0] && (
+                <div className="omega-latest-workflow">
+                  <div className="omega-latest-header">
+                    <strong>Latest: {omegaWorkflows[0].workflowId}</strong>
+                    <span
+                      className={`status-pill ${
+                        omegaWorkflows[0].status === "completed"
+                          ? "ready"
+                          : "idle"
+                      }`}
+                    >
+                      {omegaWorkflows[0].status}
+                    </span>
+                  </div>
+                  <span className="omega-idempotency">
+                    Key: {omegaWorkflows[0].idempotencyKey}
+                  </span>
+                  <div className="omega-steps-mini">
+                    {omegaWorkflows[0].steps.map((step) => (
+                      <div className="omega-step-row" key={step.id}>
+                        <span className={`omega-step-dot ${step.status}`} />
+                        <span>{step.label}</span>
+                        <strong>{step.status}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="agent-footer">
                 <Activity size={15} />
-                Agent integration not yet connected.
+                {tirionStatus?.installed
+                  ? `Tirion ready · ${tirionRuns.length} recorded run${
+                      tirionRuns.length === 1 ? "" : "s"
+                    }`
+                  : "Waiting for Tirion CLI."}
               </div>
 
             </section>
@@ -634,49 +1535,229 @@ function App() {
           {/* DEBT QUEUE AND ACTIVITY */}
           <div className="bottom-grid">
 
-            {/* DEMO DEBT QUEUE */}
+            {/* PRIORITY DEBT QUEUE — PHASE 3 PRIORITIZED QUEUE */}
             <section className="panel debt-panel">
 
               <div className="panel-heading">
 
                 <div>
                   <h3>Priority debt queue</h3>
-                  <p>Issues recommended for the next run</p>
+                  <p>
+                    {priorityQueue && priorityQueue.analyzed
+                      ? `Ranked by severity, type, and quick-win effort (${priorityQueue.summary.total} total)`
+                      : sonarAnalysis && !sonarAnalysis.analyzed
+                      ? "Awaiting first SonarQube code scan"
+                      : "Issues recommended for the next run"}
+                  </p>
                 </div>
 
-                <button className="text-button">
-                  View all
-                  <ArrowUpRight size={14} />
-                </button>
+                <span className="live-label">
+                  <span />
+                  {priorityQueue && priorityQueue.analyzed
+                    ? "PRIORITY ENGINE LIVE"
+                    : "AWAITING SCAN"}
+                </span>
 
               </div>
 
+              {priorityQueue &&
+                priorityQueue.analyzed &&
+                priorityQueue.summary.total > 0 && (
+                  <div className="priority-summary-row">
+                    <span>
+                      <strong>{priorityQueue.summary.p0 + priorityQueue.summary.p1}</strong>{" "}
+                      P0/P1 High
+                    </span>
+                    <span>
+                      <strong>{priorityQueue.summary.p2}</strong> P2 Medium
+                    </span>
+                    <span>
+                      <strong>{priorityQueue.summary.riskyCount}</strong>{" "}
+                      Human Approval
+                    </span>
+                    <span>
+                      <strong>{priorityQueue.summary.autoFixEligibleCount}</strong>{" "}
+                      Agent Eligible
+                    </span>
+                  </div>
+                )}
+
+              {tirionMessage && (
+                <div className="repository-state empty" role="status">
+                  <CheckCircle2 size={16} />
+                  <div>
+                    <strong>Tirion run completed</strong>
+                    <p>{tirionMessage}</p>
+                  </div>
+                </div>
+              )}
+
+              {tirionError && (
+                <div className="repository-inline-error" role="alert">
+                  <span>{tirionError}</span>
+                </div>
+              )}
+
               <div className="issue-list">
 
-                {issues.map((issue) => (
-                  <div className="issue-row" key={issue.title}>
-
-                    <div
-                      className={`severity-dot ${issue.severity.toLowerCase()}`}
-                    />
-
-                    <div className="issue-info">
-                      <strong>{issue.title}</strong>
-                      <span>{issue.file}</span>
+                {sonarAnalysis && !sonarAnalysis.analyzed ? (
+                  <div className="repository-state empty" role="status">
+                    <AlertTriangle size={18} />
+                    <div>
+                      <strong>Awaiting first SonarQube scan</strong>
+                      <p>
+                        This project exists in SonarQube, but no source code
+                        scan has run yet. Run a scan to load real bugs,
+                        vulnerabilities, and code smells.
+                      </p>
                     </div>
-
-                    <span className="issue-type">{issue.type}</span>
-
-                    <span
-                      className={`severity-label ${issue.severity.toLowerCase()}`}
-                    >
-                      {issue.severity}
-                    </span>
-
-                    <span className="estimate">{issue.points}</span>
-
                   </div>
-                ))}
+                ) : priorityQueue && priorityQueue.analyzed ? (
+                  priorityQueue.queue.length === 0 ? (
+                    <div className="repository-state empty">
+                      <CheckCircle2 size={18} />
+                      <div>
+                        <strong>Zero unresolved issues</strong>
+                        <p>
+                          SonarQube reported no open bugs, vulnerabilities, or
+                          code smells for {priorityQueue.projectKey}.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    priorityQueue.queue.slice(0, 10).map((issue) => (
+                      <div className="issue-row priority-issue-row" key={issue.key}>
+                        <span
+                          className={`priority-pill ${issue.priorityLevel.toLowerCase()}`}
+                          title={issue.rationale}
+                        >
+                          {issue.priorityLevel} · {issue.priorityScore}
+                        </span>
+
+                        <div className="issue-info">
+                          <strong>{issue.message}</strong>
+                          <span>
+                            {issue.file}
+                            {issue.line ? `:${issue.line}` : ""} ·{" "}
+                            {formatIssueType(issue.type)} ·{" "}
+                            {issue.effort ?? issue.debt ?? "—"}
+                          </span>
+                          <div className="issue-badges-row">
+                            <span
+                              className={`approval-pill ${
+                                issue.requiresHumanApproval
+                                  ? "risky"
+                                  : "safe"
+                              }`}
+                              title={
+                                issue.riskReasons.length > 0
+                                  ? issue.riskReasons.join(" | ")
+                                  : "No sensitive security, auth, or migration keywords detected."
+                              }
+                            >
+                              {issue.requiresHumanApproval
+                                ? "Human Approval Required"
+                                : "Auto-Fix Eligible"}
+                            </span>
+                            <span className="issue-rationale">
+                              {issue.rationale}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="issue-actions-col">
+                          <select
+                            aria-label={`Status for ${issue.file}`}
+                            className="issue-status-select"
+                            value={issue.trackedStatus}
+                            disabled={updatingIssueKey === issue.key}
+                            onChange={(event) =>
+                              void handleIssueStatusChange(
+                                issue.key,
+                                event.target.value as TrackedIssueStatus
+                              )
+                            }
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="awaiting_approval">
+                              Awaiting approval
+                            </option>
+                            <option value="approved">Approved</option>
+                            <option value="in_progress">In progress</option>
+                            <option value="skipped">Skipped</option>
+                            <option value="failed">Failed</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            className="fix-tirion-button"
+                            disabled={
+                              !tirionStatus?.installed ||
+                              fixingIssueKey !== null ||
+                              (issue.requiresHumanApproval &&
+                                issue.trackedStatus !== "approved") ||
+                              tirionRuns.filter(
+                                (r) =>
+                                  r.issueKey === issue.key &&
+                                  r.projectKey === priorityQueue.projectKey
+                              ).length >= (tirionStatus?.maxAttemptsPerIssue ?? 2)
+                            }
+                            onClick={() => void handleRunTirionFix(issue.key)}
+                            title={
+                              !tirionStatus?.installed
+                                ? "Tirion CLI is not available"
+                                : issue.requiresHumanApproval &&
+                                  issue.trackedStatus !== "approved"
+                                ? "Approve this risky issue first"
+                                : "Run Tirion on an isolated git branch"
+                            }
+                          >
+                            {fixingIssueKey === issue.key
+                              ? "Fixing..."
+                              : `Fix with Tirion (${
+                                  tirionRuns.filter(
+                                    (r) =>
+                                      r.issueKey === issue.key &&
+                                      r.projectKey === priorityQueue.projectKey
+                                  ).length
+                                }/${tirionStatus?.maxAttemptsPerIssue ?? 2})`}
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )
+                ) : sonarError ? (
+                  <div className="repository-state error" role="alert">
+                    <AlertTriangle size={18} />
+                    <div>
+                      <strong>No analysis loaded for this repository</strong>
+                      <p>{sonarError}</p>
+                    </div>
+                  </div>
+                ) : (
+                  issues.map((issue) => (
+                    <div className="issue-row" key={issue.title}>
+                      <div
+                        className={`severity-dot ${issue.severity.toLowerCase()}`}
+                      />
+
+                      <div className="issue-info">
+                        <strong>{issue.title}</strong>
+                        <span>{issue.file}</span>
+                      </div>
+
+                      <span className="issue-type">{issue.type}</span>
+
+                      <span
+                        className={`severity-label ${issue.severity.toLowerCase()}`}
+                      >
+                        {issue.severity}
+                      </span>
+
+                      <span className="estimate">{issue.points}</span>
+                    </div>
+                  ))
+                )}
 
               </div>
 
@@ -745,6 +1826,329 @@ function App() {
 
         </div>
       </main>
+
+      {/* CONNECT REPOSITORY MODAL */}
+      {isRepoModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="connect-repo-title"
+          onClick={() => setIsRepoModalOpen(false)}
+        >
+          <div
+            className="repo-modal"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="repo-modal-header">
+              <div>
+                <h3 id="connect-repo-title">Connect a GitHub repository</h3>
+                <p>
+                  Choose the repository NightWatch should analyze.
+                </p>
+              </div>
+
+              <div className="repo-modal-header-actions">
+                {repoModalTab === "account" && (
+                  <button
+                    type="button"
+                    className="refresh-repositories-button"
+                    onClick={() => void loadRepositories()}
+                    disabled={repositoriesLoading}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={repositoriesLoading ? "spin" : ""}
+                    />
+                    {repositoriesLoading ? "Refreshing..." : "Refresh"}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="modal-close-button"
+                  aria-label="Close modal"
+                  onClick={() => setIsRepoModalOpen(false)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="repo-modal-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={repoModalTab === "url"}
+                className={`repo-modal-tab ${
+                  repoModalTab === "url" ? "active" : ""
+                }`}
+                onClick={() => setRepoModalTab("url")}
+              >
+                <Link2 size={14} />
+                Any public GitHub URL
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={repoModalTab === "account"}
+                className={`repo-modal-tab ${
+                  repoModalTab === "account" ? "active" : ""
+                }`}
+                onClick={() => setRepoModalTab("account")}
+              >
+                <GitBranch size={14} />
+                Connected GitHub account
+                {repositoryData ? ` (${repositoryData.total})` : ""}
+              </button>
+            </div>
+
+            {repoModalTab === "url" ? (
+              <div className="repo-modal-body repo-url-body">
+                <form
+                  className="repo-url-form"
+                  onSubmit={(event) => void handleConnectByUrl(event)}
+                >
+                  <label htmlFor="repo-url-input">
+                    Repository URL or <code>owner/repo</code>
+                  </label>
+
+                  <p className="repo-url-help">
+                    Works for any public GitHub repository and any programming
+                    language (JavaScript, TypeScript, Python, Java, Go, Rust,
+                    C++, and more).
+                  </p>
+
+                  <div className="repo-url-input-row">
+                    <div className="repo-search-wrapper repo-url-wrapper">
+                      <Link2 size={14} />
+                      <input
+                        id="repo-url-input"
+                        type="text"
+                        className="repo-search-input"
+                        placeholder="https://github.com/owner/repository"
+                        value={repoUrlInput}
+                        onChange={(event) => {
+                          setRepoUrlInput(event.target.value);
+                          if (repoLookupError) setRepoLookupError(null);
+                        }}
+                        disabled={repoLookupLoading}
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="primary-button repo-url-submit"
+                      disabled={repoLookupLoading}
+                    >
+                      {repoLookupLoading ? (
+                        <>
+                          <RefreshCw size={14} className="spin" />
+                          Checking...
+                        </>
+                      ) : (
+                        <>
+                          <Plus size={15} />
+                          Connect
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {repoLookupError && (
+                    <div className="repository-inline-error" role="alert">
+                      <span>{repoLookupError}</span>
+                    </div>
+                  )}
+                </form>
+
+                <div className="repo-url-note">
+                  <strong>Private repositories:</strong> For a published
+                  multi-user deployment, private repos will be connected by
+                  each user signing in with their own GitHub account (OAuth).
+                  Today, server-configured account repos are available in the{" "}
+                  <button
+                    type="button"
+                    className="inline-link-button"
+                    onClick={() => setRepoModalTab("account")}
+                  >
+                    Connected GitHub account
+                  </button>{" "}
+                  tab.
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="repo-modal-toolbar">
+                  <div className="repo-search-wrapper">
+                    <Search size={14} />
+                    <input
+                      type="text"
+                      className="repo-search-input"
+                      placeholder="Search by repository name, owner, language..."
+                      value={repoSearch}
+                      onChange={(event) => setRepoSearch(event.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="repo-modal-body">
+                  {repositoriesError && repositoryData && (
+                    <div className="repository-inline-error" role="alert">
+                      <span>Could not refresh: {repositoriesError}</span>
+                      <button
+                        type="button"
+                        className="retry-button"
+                        onClick={() => void loadRepositories()}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {repositoriesLoading && !repositoryData ? (
+                    <div className="repository-state" role="status">
+                      <RefreshCw size={18} className="spin" />
+                      <div>
+                        <strong>Loading repositories from GitHub...</strong>
+                        <p>
+                          Fetching your repositories from the NightWatch API.
+                        </p>
+                      </div>
+                    </div>
+                  ) : repositoriesError && !repositoryData ? (
+                    <div className="repository-state error" role="alert">
+                      <AlertTriangle size={18} />
+                      <div>
+                        <strong>Unable to load repositories</strong>
+                        <p>{repositoriesError}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="retry-button"
+                        onClick={() => void loadRepositories()}
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : !repositoryData ||
+                    repositoryData.repositories.length === 0 ? (
+                    <div className="repository-state empty">
+                      <GitBranch size={18} />
+                      <div>
+                        <strong>No repositories found</strong>
+                        <p>
+                          Your connected GitHub account did not return any
+                          repositories. Check token permissions or create a
+                          repository on GitHub.
+                        </p>
+                      </div>
+                    </div>
+                  ) : filteredRepositories.length === 0 ? (
+                    <div className="repository-state empty">
+                      <Search size={18} />
+                      <div>
+                        <strong>No matching repositories</strong>
+                        <p>
+                          No repositories matched &ldquo;{repoSearch}&rdquo;.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="repositories-grid modal-repositories-grid">
+                      {filteredRepositories.map((repo) => {
+                        const isConnected =
+                          repo.id === connectedRepository?.id;
+
+                        return (
+                          <article
+                            className={`repository-card ${
+                              isConnected ? "selected" : ""
+                            }`}
+                            key={repo.id}
+                          >
+                            <div className="repository-card-top">
+                              <div className="repository-icon">
+                                <GitBranch size={18} />
+                              </div>
+
+                              <span
+                                className={`visibility-tag ${repo.visibility}`}
+                              >
+                                {repo.visibility}
+                              </span>
+                            </div>
+
+                            <h4>{repo.name}</h4>
+                            <span className="repository-owner">
+                              {repo.owner}
+                            </span>
+
+                            <p className="repository-description">
+                              {repo.description || "No description provided."}
+                            </p>
+
+                            <div className="repository-meta">
+                              <span>
+                                {repo.language || "Unknown language"}
+                              </span>
+                              <span>★ {repo.stars}</span>
+                              <span>⑂ {repo.forks}</span>
+                            </div>
+
+                            <div className="repository-card-footer">
+                              <span>Branch: {repo.defaultBranch}</span>
+
+                              <a
+                                href={repo.url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                View on GitHub ↗
+                              </a>
+                            </div>
+
+                            <button
+                              type="button"
+                              className={`select-repository-button ${
+                                isConnected ? "is-selected" : ""
+                              }`}
+                              onClick={() => handleConnectRepository(repo)}
+                            >
+                              {isConnected
+                                ? "✓ Connected"
+                                : "Connect repository"}
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="repo-modal-footer">
+              <span>
+                {repoModalTab === "url"
+                  ? "Supports any public GitHub repository URL"
+                  : repositoryData
+                  ? `${filteredRepositories.length} of ${repositoryData.total} GitHub repositories`
+                  : "Connecting to GitHub..."}
+              </span>
+
+              <button
+                type="button"
+                className="clear-selection-button"
+                onClick={() => setIsRepoModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

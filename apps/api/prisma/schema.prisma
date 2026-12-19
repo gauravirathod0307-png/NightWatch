@@ -1,0 +1,154 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Repository {
+  id              Int              @id @default(autoincrement())
+  githubId        Int              @unique
+  owner           String
+  name            String
+  fullName        String           @unique
+  description     String?
+  visibility      String
+  url             String
+  language        String?
+  defaultBranch   String           @default("main")
+  stars           Int              @default(0)
+  forks           Int              @default(0)
+  sonarProjectKey String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  analyses        AnalysisResult[]
+  issues          Issue[]
+  workflows       WorkflowRun[]
+  reports         MorningReport[]
+}
+
+model AnalysisResult {
+  id                   Int        @id @default(autoincrement())
+  repositoryId         Int
+  projectKey           String
+  analyzed             Boolean    @default(false)
+  qualityGateStatus    String
+  bugs                 Int?
+  vulnerabilities      Int?
+  codeSmells           Int?
+  securityHotspots     Int?
+  technicalDebtMinutes Int?
+  coverage             Float?
+  duplications         Float?
+  linesOfCode          Int?
+  conditionsJson       Json?
+  fetchedAt            DateTime   @default(now())
+
+  repository           Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, fetchedAt])
+  @@index([projectKey])
+}
+
+model Issue {
+  id                    Int        @id @default(autoincrement())
+  repositoryId          Int
+  sonarKey              String     @unique
+  rule                  String
+  severity              String
+  type                  String
+  file                  String
+  line                  Int?
+  message               String
+  effort                String?
+  effortMinutes         Int?
+  priorityScore         Int
+  priorityLevel         String
+  risky                 Boolean    @default(false)
+  requiresHumanApproval Boolean    @default(false)
+  riskReasons           String[]
+  trackedStatus         String     @default("pending")
+  verifiedFixed         Boolean    @default(false)
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+
+  repository            Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  agentRuns             AgentRun[]
+
+  @@index([repositoryId, priorityScore])
+  @@index([trackedStatus])
+}
+
+model AgentRun {
+  id            Int       @id @default(autoincrement())
+  runId         String    @unique
+  issueId       Int?
+  issueKey      String
+  projectKey    String
+  agentName     String    @default("tirion")
+  file          String
+  line          Int?
+  rule          String
+  branchName    String
+  attemptNumber Int
+  maxAttempts   Int       @default(2)
+  status        String
+  exitCode      Int?
+  resultFile    String?
+  summary       String
+  error         String?
+  startedAt     DateTime  @default(now())
+  completedAt   DateTime?
+
+  issue         Issue?    @relation(fields: [issueId], references: [id], onDelete: SetNull)
+
+  @@index([projectKey, issueKey])
+}
+
+model WorkflowRun {
+  id                   Int        @id @default(autoincrement())
+  workflowId           String     @unique
+  idempotencyKey       String     @unique
+  repositoryId         Int?
+  projectKey           String
+  mode                 String     @default("plan")
+  status               String
+  qualityGateStatus    String?
+  totalIssues          Int?
+  riskyIssuesCount     Int?
+  selectedIssueKey     String?
+  selectedIssueFile    String?
+  selectedIssueMessage String?
+  receiptFile          String?
+  stepsJson            Json
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+  completedAt          DateTime?
+
+  repository           Repository? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+
+  @@index([projectKey, createdAt])
+}
+
+model MorningReport {
+  id                Int        @id @default(autoincrement())
+  reportId          String     @unique
+  repositoryId      Int?
+  projectKey        String
+  qualityGateBefore String?
+  qualityGateAfter  String?
+  issuesBefore      Int?
+  issuesAfter       Int?
+  verifiedFixed     Int        @default(0)
+  failedAttempts    Int        @default(0)
+  summaryMarkdown   String
+  dataJson          Json
+  createdAt         DateTime   @default(now())
+
+  repository        Repository? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+
+  @@index([projectKey, createdAt])
+}

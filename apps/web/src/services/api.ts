@@ -1,4 +1,3 @@
-﻿
 const API_BASE_URL = "http://localhost:3000";
 
 export interface HealthResponse {
@@ -24,17 +23,241 @@ export interface SystemResponse {
   timestamp: string;
 }
 
+export interface Repository {
+  id: number;
+  name: string;
+  fullName: string;
+  description: string | null;
+  visibility: "public" | "private";
+  url: string;
+  language: string | null;
+  updatedAt: string;
+  defaultBranch: string;
+  stars: number;
+  forks: number;
+  owner: string;
+}
+
 export interface RepositoryResponse {
   total: number;
-  repositories: unknown[];
+  repositories: Repository[];
   message: string;
 }
 
-async function apiRequest<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`);
+export interface RepositoryLookupResponse {
+  repository: Repository;
+  message: string;
+}
+
+export interface SonarQubeStatusResponse {
+  connected: boolean;
+  validToken: boolean;
+  hostUrl: string;
+  organization: string | null;
+  defaultProjectKey: string | null;
+  message: string;
+}
+
+export interface SonarQubeQualityCondition {
+  metricKey: string;
+  status: string;
+  actualValue: string | null;
+  errorThreshold: string | null;
+  comparator: string | null;
+}
+
+export interface SonarQubeIssue {
+  key: string;
+  rule: string;
+  severity: string;
+  type: string;
+  component: string;
+  file: string;
+  line: number | null;
+  message: string;
+  effort: string | null;
+  debt: string | null;
+  status: string;
+}
+
+export interface SonarQubeMeasures {
+  bugs: number | null;
+  vulnerabilities: number | null;
+  codeSmells: number | null;
+  securityHotspots: number | null;
+  technicalDebtMinutes: number | null;
+  coverage: number | null;
+  duplications: number | null;
+  linesOfCode: number | null;
+}
+
+export interface SonarQubeAnalysisResponse {
+  projectKey: string;
+  hostUrl: string;
+  organization: string | null;
+  analyzed: boolean;
+  message: string;
+  qualityGate: {
+    status: string;
+    conditions: SonarQubeQualityCondition[];
+  };
+  measures: SonarQubeMeasures;
+  totalIssues: number | null;
+  issues: SonarQubeIssue[];
+  fetchedAt: string;
+}
+
+export interface CreateSonarQubeProjectResponse {
+  projectKey: string;
+  name: string;
+  organization: string | null;
+  alreadyExists: boolean;
+  message: string;
+}
+
+export type PriorityLevel = "P0" | "P1" | "P2" | "P3";
+
+export type TrackedIssueStatus =
+  | "pending"
+  | "awaiting_approval"
+  | "approved"
+  | "in_progress"
+  | "skipped"
+  | "failed";
+
+export interface PrioritizedIssue extends SonarQubeIssue {
+  priorityScore: number;
+  priorityLevel: PriorityLevel;
+  effortMinutes: number | null;
+  risky: boolean;
+  requiresHumanApproval: boolean;
+  autoFixAllowed: boolean;
+  riskReasons: string[];
+  trackedStatus: TrackedIssueStatus;
+  rationale: string;
+  scoreBreakdown: {
+    severity: number;
+    type: number;
+    quickWin: number;
+  };
+}
+
+export interface PriorityQueueSummary {
+  total: number;
+  p0: number;
+  p1: number;
+  p2: number;
+  p3: number;
+  riskyCount: number;
+  autoFixEligibleCount: number;
+  totalEffortMinutes: number;
+}
+
+export interface PriorityQueueResponse {
+  projectKey: string;
+  analyzed: boolean;
+  message: string;
+  qualityGateStatus: string;
+  summary: PriorityQueueSummary;
+  queue: PrioritizedIssue[];
+  fetchedAt: string;
+}
+
+export interface TirionStatusResponse {
+  installed: boolean;
+  version: string | null;
+  executable: string;
+  maxAttemptsPerIssue: number;
+  message: string;
+}
+
+export interface TirionRunRecord {
+  runId: string;
+  issueKey: string;
+  projectKey: string;
+  file: string;
+  line: number | null;
+  rule: string;
+  branchName: string;
+  attemptNumber: number;
+  maxAttempts: number;
+  status: "running" | "awaiting_verification" | "failed" | "blocked";
+  exitCode: number | null;
+  startedAt: string;
+  completedAt: string | null;
+  resultFile: string;
+  summary: string;
+  error: string | null;
+}
+
+export interface TirionRunsResponse {
+  total: number;
+  runs: TirionRunRecord[];
+}
+
+export interface OmegaStatusResponse {
+  available: boolean;
+  coreVersion: string | null;
+  memoryVersion: string | null;
+  sdkVersion: string | null;
+  workflowsCount: number;
+  storageFile: string;
+  message: string;
+}
+
+export interface OmegaWorkflowStep {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  attempts: number;
+  maxAttempts: number;
+  startedAt: string | null;
+  completedAt: string | null;
+  detail: string | null;
+  error: string | null;
+}
+
+export interface OmegaWorkflow {
+  workflowId: string;
+  idempotencyKey: string;
+  projectKey: string;
+  mode: "plan" | "execute";
+  status: "pending" | "running" | "completed" | "interrupted" | "failed";
+  selectedIssueKey: string | null;
+  selectedIssueFile: string | null;
+  selectedIssueMessage: string | null;
+  qualityGateStatus: string | null;
+  totalIssues: number | null;
+  riskyIssuesCount: number | null;
+  receiptFile: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  steps: OmegaWorkflowStep[];
+}
+
+export interface OmegaWorkflowsResponse {
+  total: number;
+  workflows: OmegaWorkflow[];
+}
+
+async function apiRequest<T>(
+  path: string,
+  init?: RequestInit
+): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, init);
 
   if (!response.ok) {
-    throw new Error(`API request failed: ${response.status}`);
+    let message = `API request failed (${response.status})`;
+    try {
+      const errorBody = (await response.json()) as { message?: unknown };
+      if (typeof errorBody.message === "string" && errorBody.message.trim()) {
+        message = errorBody.message;
+      }
+    } catch {
+      // Response body was not JSON; keep default status message.
+    }
+    throw new Error(message);
   }
 
   return response.json() as Promise<T>;
@@ -48,3 +271,95 @@ export const getSystemInfo = () =>
 
 export const getRepositories = () =>
   apiRequest<RepositoryResponse>("/api/repositories");
+
+export const lookupRepositoryByUrl = (url: string) =>
+  apiRequest<RepositoryLookupResponse>(
+    `/api/repositories/lookup?url=${encodeURIComponent(url.trim())}`
+  );
+
+export const getSonarQubeStatus = () =>
+  apiRequest<SonarQubeStatusResponse>("/api/sonarqube/status");
+
+export const getSonarQubeAnalysis = (projectKey?: string) => {
+  const query = projectKey?.trim()
+    ? `?projectKey=${encodeURIComponent(projectKey.trim())}`
+    : "";
+  return apiRequest<SonarQubeAnalysisResponse>(
+    `/api/sonarqube/analysis${query}`
+  );
+};
+
+export const createSonarQubeProject = (payload: {
+  projectKey: string;
+  name: string;
+  visibility?: "public" | "private";
+}) =>
+  apiRequest<CreateSonarQubeProjectResponse>("/api/sonarqube/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const getPriorityQueue = (projectKey?: string) => {
+  const query = projectKey?.trim()
+    ? `?projectKey=${encodeURIComponent(projectKey.trim())}`
+    : "";
+  return apiRequest<PriorityQueueResponse>(
+    `/api/prioritization/queue${query}`
+  );
+};
+
+export const updateIssueStatus = (
+  issueKey: string,
+  status: TrackedIssueStatus
+) =>
+  apiRequest<{ issueKey: string; status: TrackedIssueStatus; message: string }>(
+    `/api/prioritization/issues/${encodeURIComponent(issueKey)}/status`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    }
+  );
+
+export const getTirionStatus = () =>
+  apiRequest<TirionStatusResponse>("/api/tirion/status");
+
+export const getTirionRuns = () =>
+  apiRequest<TirionRunsResponse>("/api/tirion/runs");
+
+export const runTirionFix = (payload: {
+  projectKey: string;
+  issueKey: string;
+}) =>
+  apiRequest<TirionRunRecord>("/api/tirion/fix", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const getOmegaStatus = () =>
+  apiRequest<OmegaStatusResponse>("/api/omega/status");
+
+export const getOmegaWorkflows = () =>
+  apiRequest<OmegaWorkflowsResponse>("/api/omega/workflows");
+
+export const startOmegaWorkflow = (payload: {
+  projectKey: string;
+  mode?: "plan" | "execute";
+  idempotencyKey?: string;
+}) =>
+  apiRequest<{ workflow: OmegaWorkflow; deduplicated: boolean }>(
+    "/api/omega/workflows/start",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+
+export const resumeOmegaWorkflow = (workflowId: string) =>
+  apiRequest<OmegaWorkflow>(
+    `/api/omega/workflows/${encodeURIComponent(workflowId)}/resume`,
+    { method: "POST" }
+  );
