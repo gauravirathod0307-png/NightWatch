@@ -188,6 +188,15 @@ function formatIssueType(type: string): string {
   }
 }
 
+interface AppNotification {
+  id: string;
+  type: "success" | "error" | "info";
+  title: string;
+  message: string;
+  time: string;
+  read: boolean;
+}
+
 function getAutoThemeForHour(hour: number): "light" | "dark" {
   // Daytime (06:00 – 17:59) -> Morning Light theme; Night (18:00 – 05:59) -> Obsidian Night theme
   return hour >= 6 && hour < 18 ? "light" : "dark";
@@ -364,13 +373,19 @@ function App() {
       setTirionMessage(
         `Tirion finished attempt ${run.attemptNumber}/${run.maxAttempts} on branch ${run.branchName} (${run.status}).`
       );
+      pushNotification(
+        "success",
+        "Tirion fix completed",
+        `${run.file} fixed on branch ${run.branchName} (${run.status}).`
+      );
       await loadSonarQubeData(projectKey);
     } catch (error) {
-      setTirionError(
+      const msg =
         error instanceof Error
           ? error.message
-          : "Unable to run Tirion fix agent."
-      );
+          : "Unable to run Tirion fix agent.";
+      setTirionError(msg);
+      pushNotification("error", "Tirion fix failed", msg);
     } finally {
       setFixingIssueKey(null);
       void loadTirionInfo();
@@ -495,7 +510,7 @@ function App() {
     setSonarNotice(null);
 
     try {
-      scanRepositoryWithSonarQube({
+      void scanRepositoryWithSonarQube({
         repoUrl: connectedRepository.url,
         projectKey,
         name: connectedRepository.name,
@@ -661,6 +676,41 @@ function App() {
     null
   );
 
+  // Live notification center & toast alerts
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState<boolean>(false);
+  const [activeToast, setActiveToast] = useState<AppNotification | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const pushNotification = useCallback(
+    (type: AppNotification["type"], title: string, message: string) => {
+      const note: AppNotification = {
+        id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        title,
+        message,
+        time: new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        read: false,
+      };
+      setNotifications((prev) => [note, ...prev].slice(0, 20));
+      setActiveToast(note);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        setActiveToast(null);
+      }, 4500);
+    },
+    []
+  );
+
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+
+  const markAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  };
+
   // UI filter for bug & debt queue
   const [issueFilter, setIssueFilter] = useState<
     "all" | "bugs" | "vulnerabilities" | "smells" | "approval"
@@ -690,12 +740,18 @@ function App() {
     try {
       const result = await runVerification(projectKey);
       setLatestVerification(result);
+      pushNotification(
+        result.passed ? "success" : "info",
+        result.passed ? "Verification passed" : "Verification completed",
+        result.summary
+      );
     } catch (error) {
-      setVerificationError(
+      const msg =
         error instanceof Error
           ? error.message
-          : "Unable to run automated verification."
-      );
+          : "Unable to run automated verification.";
+      setVerificationError(msg);
+      pushNotification("error", "Verification failed", msg);
     } finally {
       setVerifying(false);
     }
@@ -712,12 +768,18 @@ function App() {
     try {
       const report = await generateMorningReport(projectKey);
       setMorningReport(report);
+      pushNotification(
+        "success",
+        "Morning report ready",
+        `Generated ${report.reportId} for ${report.projectKey}.`
+      );
     } catch (error) {
-      setVerificationError(
+      const msg =
         error instanceof Error
           ? error.message
-          : "Unable to generate morning report."
-      );
+          : "Unable to generate morning report.";
+      setVerificationError(msg);
+      pushNotification("error", "Morning report failed", msg);
     } finally {
       setGeneratingReport(false);
     }
@@ -1106,13 +1168,64 @@ function App() {
               <Search size={18} />
             </button>
 
-            <button
-              className="icon-button"
-              aria-label="Notifications"
-            >
-              <Bell size={18} />
-              <i />
-            </button>
+            <div className="notification-wrapper">
+              <button
+                type="button"
+                className="icon-button notification-bell"
+                aria-label="Notifications"
+                onClick={() => {
+                  const nextOpen = !isNotificationsOpen;
+                  setIsNotificationsOpen(nextOpen);
+                  if (nextOpen) markAllNotificationsRead();
+                }}
+              >
+                <Bell size={18} />
+                {unreadNotificationsCount > 0 && (
+                  <span className="notification-badge">
+                    {unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
+              {isNotificationsOpen && (
+                <div className="notification-dropdown" role="dialog" aria-label="Notifications">
+                  <div className="notification-dropdown-head">
+                    <strong>Notifications</strong>
+                    {notifications.length > 0 && (
+                      <button
+                        type="button"
+                        className="inline-link-button"
+                        onClick={() => setNotifications([])}
+                      >
+                        Clear all
+                      </button>
+                    )}
+                  </div>
+
+                  {notifications.length === 0 ? (
+                    <p className="notification-empty">
+                      No notifications yet. Fix a bug, run verification, or
+                      generate a morning report to see live updates here.
+                    </p>
+                  ) : (
+                    <div className="notification-list">
+                      {notifications.map((note) => (
+                        <div
+                          key={note.id}
+                          className={`notification-item ${note.type}`}
+                        >
+                          <div className="notification-item-top">
+                            <strong>{note.title}</strong>
+                            <span>{note.time}</span>
+                          </div>
+                          <p>{note.message}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -2863,6 +2976,23 @@ function App() {
           </div>
         </div>
       )}
+      {/* LIVE TOAST NOTIFICATION */}
+      {activeToast && (
+        <div className={`toast-notification ${activeToast.type}`} role="status">
+          <div>
+            <strong>{activeToast.title}</strong>
+            <p>{activeToast.message}</p>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setActiveToast(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* END APP SHELL CONTENT */}
         </>
       )}
