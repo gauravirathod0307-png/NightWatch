@@ -10,7 +10,7 @@ const LOG_FILE = resolve(OVERNIGHT_DIR, "overnight-log.jsonl");
 
 const API_BASE_URL = (
   process.env.NIGHTWATCH_API_URL || "http://localhost:3000"
-).replace(/\/$/, "");
+).replace(/\/+$/, "");
 
 function parseArgs(argv) {
   const args = {

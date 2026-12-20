@@ -9,6 +9,7 @@ import {
   getSonarQubeStatus,
   getSonarQubeAnalysis,
   createSonarQubeProject,
+  scanRepositoryWithSonarQube,
   getPriorityQueue,
   updateIssueStatus,
   getTirionStatus,
@@ -318,6 +319,7 @@ function App() {
   const [sonarError, setSonarError] = useState<string | null>(null);
   const [sonarCreatingProject, setSonarCreatingProject] =
     useState<boolean>(false);
+  const [sonarScanning, setSonarScanning] = useState<boolean>(false);
   const [sonarNotice, setSonarNotice] = useState<string | null>(null);
 
   // Phase 3: Prioritized issue queue state
@@ -476,6 +478,40 @@ function App() {
       );
     } finally {
       setSonarCreatingProject(false);
+    }
+  };
+
+  const handleScanRepository = async () => {
+    if (!connectedRepository) return;
+
+    const projectKey =
+      sonarProjectKeyInput.trim() ||
+      deriveSonarProjectKey(connectedRepository);
+
+    setSonarScanning(true);
+    setSonarError(null);
+    setSonarNotice(null);
+
+    try {
+      scanRepositoryWithSonarQube({
+        repoUrl: connectedRepository.url,
+        projectKey,
+        name: connectedRepository.name,
+        visibility: connectedRepository.visibility,
+      }).catch((error) => {
+        setSonarError(
+          error instanceof Error
+            ? error.message
+            : "Unable to scan repository with SonarQube."
+        );
+      });
+
+      setSonarNotice("Repository scan initiated...");
+      window.setTimeout(() => {
+        void loadSonarQubeData(projectKey);
+      }, 6000);
+    } finally {
+      setSonarScanning(false);
     }
   };
 
@@ -1576,16 +1612,29 @@ function App() {
                   {connectedRepository &&
                     sonarStatus?.connected &&
                     sonarError.toLowerCase().includes("not found") && (
-                      <button
-                        type="button"
-                        className="retry-button connect-empty-button"
-                        onClick={() => void handleCreateSonarQubeProject()}
-                        disabled={sonarCreatingProject}
-                      >
-                        {sonarCreatingProject
-                          ? "Creating..."
-                          : "Create in SonarQube"}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="primary-button"
+                          onClick={() => void handleScanRepository()}
+                          disabled={sonarScanning}
+                        >
+                          {sonarScanning
+                            ? "Cloning & scanning..."
+                            : "Scan repository now"}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="retry-button connect-empty-button"
+                          onClick={() => void handleCreateSonarQubeProject()}
+                          disabled={sonarCreatingProject || sonarScanning}
+                        >
+                          {sonarCreatingProject
+                            ? "Creating..."
+                            : "Create in SonarQube"}
+                        </button>
+                      </>
                     )}
 
                   <button
@@ -1610,6 +1659,18 @@ function App() {
                     source code.
                   </p>
                 </div>
+                {connectedRepository && (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => void handleScanRepository()}
+                    disabled={sonarScanning}
+                  >
+                    {sonarScanning
+                      ? "Cloning & scanning..."
+                      : "Scan repository now"}
+                  </button>
+                )}
               </div>
             ) : sonarAnalysis ? (
               <div className="sonar-metrics-grid">
@@ -2417,7 +2478,7 @@ function App() {
 
                 {morningReport ? (
                   <pre className="report-preview">
-                    {morningReport.markdown.slice(0, 900)}
+                    {morningReport.markdown}
                   </pre>
                 ) : (
                   <p className="verification-empty">

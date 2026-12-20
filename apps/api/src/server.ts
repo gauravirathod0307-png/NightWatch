@@ -25,6 +25,13 @@ import {
   startOmegaWorkflow,
 } from "./services/omega.js";
 import { getDatabaseStatus } from "./services/database.js";
+import {
+  generateMorningReport,
+  getLatestMorningReport,
+  getLatestVerification,
+  runAutomatedVerification,
+} from "./services/verification.js";
+import { scanGitHubRepositoryWithSonarQube } from "./services/scanner.js";
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const envPath = resolve(currentDirectory, "../../../.env");
@@ -355,6 +362,44 @@ async function startServer() {
     }
   });
 
+  // 1-click auto-scanner: shallow clone any public GitHub repo to temp dir and scan with SonarQube
+  app.post<{
+    Body: {
+      repoUrl?: string;
+      projectKey?: string;
+      name?: string;
+      visibility?: "public" | "private";
+    };
+  }>("/api/sonarqube/scan", async (request, reply) => {
+    const repoUrl = request.body?.repoUrl?.trim() ?? "";
+    const projectKey = request.body?.projectKey?.trim() ?? "";
+    const name = request.body?.name?.trim() ?? "";
+    const visibility = request.body?.visibility;
+
+    if (!repoUrl || !projectKey || !name) {
+      return reply.code(400).send({
+        message: "repoUrl, projectKey, and name are required.",
+      });
+    }
+
+    try {
+      const result = await scanGitHubRepositoryWithSonarQube({
+        repoUrl,
+        projectKey,
+        name,
+        visibility,
+      });
+      return reply.code(200).send(result);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Unable to scan repository with SonarQube.";
+      app.log.error({ err: error }, "SonarQube auto-scan failed");
+      return reply.code(502).send({ message });
+    }
+  });
+
   app.get<{ Querystring: { projectKey?: string } }>(
     "/api/sonarqube/analysis",
     async (request, reply) => {
@@ -649,6 +694,56 @@ async function startServer() {
     return getDatabaseStatus();
   });
 
+  // Phase 7: Latest automated verification result
+  app.get("/api/verification/latest", async () => {
+    const verification = await getLatestVerification();
+    return { verification };
+  });
+
+  // Phase 7: Run real API build + Web build + SonarQube before/after verification
+  app.post<{ Body: { projectKey?: string } }>(
+    "/api/verification/run",
+    async (request, reply) => {
+      try {
+        const result = await runAutomatedVerification(
+          request.body?.projectKey
+        );
+        return reply.code(200).send(result);
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Automated verification failed.";
+        app.log.error({ err: error }, "Automated verification failed");
+        return reply.code(502).send({ message });
+      }
+    }
+  );
+
+  // Phase 7: Latest morning engineering report
+  app.get("/api/reports/latest", async () => {
+    const report = await getLatestMorningReport();
+    return { report };
+  });
+
+  // Phase 7: Generate a fresh morning engineering report from real data & logs
+  app.post<{ Body: { projectKey?: string } }>(
+    "/api/reports/morning",
+    async (request, reply) => {
+      try {
+        const report = await generateMorningReport(request.body?.projectKey);
+        return reply.code(201).send(report);
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Unable to generate morning engineering report.";
+        app.log.error({ err: error }, "Morning report generation failed");
+        return reply.code(502).send({ message });
+      }
+    }
+  );
+
   try {
     await app.listen({
       port: 3000,
@@ -660,4 +755,4 @@ async function startServer() {
   }
 }
 
-startServer();
+void startServer();

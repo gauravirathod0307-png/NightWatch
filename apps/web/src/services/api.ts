@@ -289,6 +289,30 @@ export const getSonarQubeAnalysis = (projectKey?: string) => {
   );
 };
 
+export interface SonarScanRecord {
+  scanId: string;
+  projectKey: string;
+  name: string;
+  repoUrl: string;
+  durationMs: number;
+  status: "completed" | "failed";
+  message: string;
+  error: string | null;
+  scannedAt: string;
+}
+
+export const scanRepositoryWithSonarQube = (payload: {
+  repoUrl: string;
+  projectKey: string;
+  name: string;
+  visibility?: "public" | "private";
+}) =>
+  apiRequest<SonarScanRecord>("/api/sonarqube/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
 export const createSonarQubeProject = (payload: {
   projectKey: string;
   name: string;

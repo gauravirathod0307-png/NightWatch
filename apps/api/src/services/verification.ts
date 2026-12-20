@@ -24,6 +24,43 @@ const BASELINE_FILE = resolve(
   "verification-baseline.json"
 );
 const LATEST_REPORT_FILE = resolve(REPORTS_DIR, "morning-report-latest.json");
+const OVERNIGHT_STATE_FILE = resolve(
+  PROJECT_ROOT,
+  "runs",
+  "overnight",
+  "state.json"
+);
+
+async function getGitDiffForBranch(branchName: string): Promise<string | null> {
+  if (!branchName || branchName === "main" || branchName === "master") {
+    return null;
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["diff", "--no-color", `main...${branchName}`, "--"],
+      { cwd: PROJECT_ROOT, timeout: 10000, maxBuffer: 512 * 1024 }
+    );
+    const trimmed = stdout.trim();
+    if (!trimmed) return null;
+    return trimmed.length > 1800
+      ? `${trimmed.slice(0, 1800)}\n... (diff truncated)`
+      : trimmed;
+  } catch {
+    return null;
+  }
+}
+
+interface OvernightStateSummary {
+  runId: string;
+  status: string;
+  mode: string;
+  completedCycles: number;
+  failedCycles: number;
+  recoveries: number;
+  startedAt: string;
+  completedAt: string | null;
+}
 
 export interface CommandCheckResult {
   name: string;
@@ -233,12 +270,13 @@ export async function generateMorningReport(
 ): Promise<MorningReport> {
   await ensureReportsDir();
 
-  const [analysis, tirionRuns, omegaWorkflows, verification] =
+  const [analysis, tirionRuns, omegaWorkflows, verification, overnightState] =
     await Promise.all([
       fetchSonarQubeAnalysis(projectKeyOverride),
       getTirionRuns(),
       getOmegaWorkflows(),
       getLatestVerification(),
+      readJsonFile<OvernightStateSummary>(OVERNIGHT_STATE_FILE),
     ]);
 
   const { queue, summary } = prioritizeIssues(analysis.issues);
@@ -282,6 +320,56 @@ export async function generateMorningReport(
             })`
         );
 
+  // Gather real git diffs for every Tirion fix branch (never fabricated).
+  const fixedRunsWithDiffs = await Promise.all(
+    projectTirionRuns
+      .filter((r) => r.status === "awaiting_verification" || r.exitCode === 0)
+      .slice(0, 10)
+      .map(async (run) => {
+        const diff = await getGitDiffForBranch(run.branchName);
+        return { run, diff };
+      })
+  );
+
+  const plainEnglishSummary = [
+    analysis.analyzed
+      ? `Good morning! NightWatch checked **${analysis.projectKey}** on SonarQube. Right now the Quality Gate is **${analysis.qualityGate.status}** with **${analysis.totalIssues ?? 0}** open issues (**${analysis.measures.bugs ?? 0}** bugs, **${analysis.measures.vulnerabilities ?? 0}** security vulnerabilities, and **${analysis.measures.codeSmells ?? 0}** code smells).`
+      : `Good morning! NightWatch checked **${analysis.projectKey}**, and it is waiting for its first SonarQube code scan.`,
+    projectTirionRuns.length > 0
+      ? `Your coding agent (**Tirion**) made **${projectTirionRuns.length}** fix attempt(s) on isolated Git branches (never touching \`main\` directly). **${tirionAwaiting}** completed cleanly and are waiting for your review/merge, and **${tirionFailed}** failed and were safely logged.`
+      : `Tirion has not run any fix attempts for this repository yet.`,
+    overnightState
+      ? `During the latest overnight run (\`${overnightState.runId}\`), NightWatch completed **${overnightState.completedCycles}** cycle(s), recorded **${overnightState.failedCycles}** failed cycle(s), and recovered from interruptions **${overnightState.recoveries}** time(s).`
+      : `No unattended overnight runner log was found yet.`,
+    verification && verification.projectKey === analysis.projectKey
+      ? `The latest automated build check reported: **API Build ${verification.apiBuild.passed ? "PASSED" : "FAILED"}**, **Web Build ${verification.webBuild.passed ? "PASSED" : "FAILED"}**, and Quality Gate **${verification.before.qualityGateStatus} → ${verification.after.qualityGateStatus}**.`
+      : `No automated build verification run has been executed yet.`,
+  ].join("\n\n");
+
+  const fixDetailsSection =
+    fixedRunsWithDiffs.length === 0
+      ? [
+          `- No completed Tirion fixes with committed changes yet.`,
+          `  Once Tirion fixes a bug on an isolated branch, the exact explanation and \`git diff\` code will appear here automatically.`,
+        ]
+      : fixedRunsWithDiffs.flatMap(({ run, diff }, idx) => [
+          `### ${idx + 1}. \`${run.file}${run.line ? `:${run.line}` : ""}\` (${run.rule})`,
+          `- **Branch:** \`${run.branchName}\` (Attempt ${run.attemptNumber}/${run.maxAttempts})`,
+          `- **Status:** \`${run.status}\``,
+          `- **What NightWatch changed (in simple words):** ${run.summary}`,
+          ...(diff
+            ? [
+                `- **Actual Code Diff (\`main...${run.branchName}\`):**`,
+                `\`\`\`diff`,
+                diff,
+                `\`\`\``,
+              ]
+            : [
+                `- **Code Diff:** No committed diff found between \`main\` and \`${run.branchName}\` yet.`,
+              ]),
+          ``,
+        ]);
+
   const markdown = [
     `# NightWatch Morning Engineering Report`,
     ``,
@@ -290,7 +378,15 @@ export async function generateMorningReport(
     `- **Project Key:** \`${analysis.projectKey}\``,
     `- **SonarQube Host:** ${analysis.hostUrl}`,
     ``,
-    `## 1. Quality Gate & Code Health`,
+    `## Plain-English Overnight Summary`,
+    ``,
+    plainEnglishSummary,
+    ``,
+    `## 1. Code Fixes Applied by Tirion (With Real Code Diffs)`,
+    ``,
+    ...fixDetailsSection,
+    ``,
+    `## 2. Quality Gate & Code Health`,
     ``,
     `- **Analyzed:** ${analysis.analyzed ? "Yes" : "No (awaiting first scan)"}`,
     `- **Quality Gate:** **${analysis.qualityGate.status}**`,
@@ -310,7 +406,7 @@ export async function generateMorningReport(
         : "N/A"
     }`,
     ``,
-    `## 2. Prioritized Issue Queue`,
+    `## 3. Prioritized Issue Queue`,
     ``,
     `- **Total Ranked:** ${summary.total} (P0: ${summary.p0}, P1: ${summary.p1}, P2: ${summary.p2}, P3: ${summary.p3})`,
     `- **Human Approval Required:** ${summary.riskyCount}`,
@@ -319,12 +415,18 @@ export async function generateMorningReport(
     ``,
     ...topIssuesLines,
     ``,
-    `## 3. Autonomous Execution Summary`,
+    `## 4. Overnight Runner & Omega Workflows`,
     ``,
     `- **Tirion Runs Recorded:** ${projectTirionRuns.length} (Awaiting Verification: ${tirionAwaiting}, Failed: ${tirionFailed})`,
     `- **Omega Durable Workflows:** ${projectWorkflows.length} (Completed: ${omegaCompleted})`,
+    ...(overnightState
+      ? [
+          `- **Overnight Run ID:** \`${overnightState.runId}\` (status: \`${overnightState.status}\`, mode: \`${overnightState.mode}\`)`,
+          `- **Completed Cycles:** ${overnightState.completedCycles} · **Failed Cycles:** ${overnightState.failedCycles} · **Crash Recoveries:** ${overnightState.recoveries}`,
+        ]
+      : [`- **Overnight Run:** Not recorded yet.`]),
     ``,
-    `## 4. Automated Verification`,
+    `## 5. Automated Verification`,
     ``,
     verification && verification.projectKey === analysis.projectKey
       ? [
@@ -338,7 +440,7 @@ export async function generateMorningReport(
       : `- No automated verification run recorded yet for \`${analysis.projectKey}\`. Run \`POST /api/verification/run\`.`,
     ``,
     `---`,
-    `*Generated strictly from real NightWatch execution logs and live SonarQube analysis. No fabricated results.*`,
+    `*Generated strictly from real NightWatch execution logs, live SonarQube analysis, and actual Git diffs. No fabricated results.*`,
   ].join("\n");
 
   const report: MorningReport = {
