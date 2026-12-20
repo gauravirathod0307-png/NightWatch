@@ -927,14 +927,25 @@ function App() {
               </p>
             </div>
 
-            <button
-              type="button"
-              className="primary-button"
-              onClick={openRepoModal}
-            >
-              <Plus size={17} />
-              {connectedRepository ? "Change repository" : "Connect repository"}
-            </button>
+            <div className="welcome-right">
+              <div className="nightwatch-orb-scene" aria-hidden="true">
+                <div className="orb-ring orb-ring-1" />
+                <div className="orb-ring orb-ring-2" />
+                <div className="orb-ring orb-ring-3" />
+                <div className="orb-core">
+                  <ShieldCheck size={20} />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="primary-button"
+                onClick={openRepoModal}
+              >
+                <Plus size={17} />
+                {connectedRepository ? "Change repository" : "Connect repository"}
+              </button>
+            </div>
 
           </motion.div>
 
@@ -1520,13 +1531,13 @@ function App() {
                       >
                         <stop
                           offset="0%"
-                          stopColor="#22d3ee"
-                          stopOpacity={0.25}
+                          stopColor="#10b981"
+                          stopOpacity={0.28}
                         />
 
                         <stop
                           offset="95%"
-                          stopColor="#22d3ee"
+                          stopColor="#10b981"
                           stopOpacity={0}
                         />
                       </linearGradient>
@@ -1563,7 +1574,7 @@ function App() {
                     <Area
                       type="monotone"
                       dataKey="issues"
-                      stroke="#22d3ee"
+                      stroke="#10b981"
                       strokeWidth={2.5}
                       fill="url(#debtGradient)"
                     />
