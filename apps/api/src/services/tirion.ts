@@ -156,7 +156,8 @@ function buildFixPrompt(issue: PrioritizedIssue, branchName: string): string {
     "2. Do not modify unrelated files.",
     "3. Keep existing behavior and tests intact.",
     "4. NEVER run git checkout, git restore, git reset, or git clean on any file.",
-    "5. Summarize the exact change made in one concise paragraph.",
+    "5. On Windows PowerShell, always use npm.cmd (not npm) to run builds or tests.",
+    "6. Summarize the exact change made in one concise paragraph.",
   ].join("\n");
 }
 
