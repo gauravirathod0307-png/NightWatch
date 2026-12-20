@@ -74,6 +74,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { LandingPage } from "./LandingPage";
 import { SettingsPage, type LocalUserProfile } from "./SettingsPage";
 import "./App.css";
 
@@ -195,6 +196,7 @@ function getAutoThemeForHour(hour: number): "light" | "dark" {
 function App() {
   // Navigation state
   const [active, setActive] = useState("Overview");
+  const [showLanding, setShowLanding] = useState<boolean>(true);
 
   // Local workspace user profile (Login / Sign Up in Settings page)
   const [localUser, setLocalUser] = useState<LocalUserProfile | null>(() => {
@@ -945,10 +947,37 @@ function App() {
       <div ref={cursorRingRef} className="cursor-ring" aria-hidden="true" />
       <div ref={cursorDotRef} className="cursor-dot" aria-hidden="true" />
 
+      {showLanding ? (
+        <LandingPage
+          themePreference={themePreference}
+          resolvedTheme={resolvedTheme}
+          onToggleTheme={cycleThemePreference}
+          onEnterDashboard={() => {
+            setShowLanding(false);
+            setActive("Overview");
+          }}
+          onOpenSettings={() => {
+            setShowLanding(false);
+            setActive("Settings");
+          }}
+        />
+      ) : (
+        <>
+
       {/* SIDEBAR */}
       <aside className="sidebar">
 
-        <div className="brand">
+        <div
+          className="brand"
+          role="button"
+          tabIndex={0}
+          onClick={() => setShowLanding(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") setShowLanding(true);
+          }}
+          title="Back to landing page"
+          style={{ cursor: "pointer" }}
+        >
           <div className="brand-icon">
             <Moon size={21} />
           </div>
@@ -2833,6 +2862,9 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+      {/* END APP SHELL CONTENT */}
+        </>
       )}
     </div>
   );

@@ -1,0 +1,198 @@
+/* 3D ANIMATED LANDING PAGE (DAY / NIGHT AWARE) */
+
+.landing-page {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #0a0c10;
+  color: #edf2f7;
+}
+
+.landing-grid-bg {
+  position: fixed;
+  inset: 0;
+  perspective: 720px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.landing-triangles-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.landing-grid-plane {
+  position: absolute;
+  left: -25%;
+  right: -25%;
+  bottom: -18%;
+  height: 70%;
+  background-image:
+    linear-gradient(rgba(16, 185, 129, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(16, 185, 129, 0.14) 1px, transparent 1px);
+  background-size: 56px 56px;
+  transform: rotateX(68deg);
+  transform-origin: center bottom;
+  mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.9), transparent 90%);
+  animation: gridScroll 16s linear infinite;
+}
+
+@keyframes gridScroll {
+  from { background-position: 0 0; }
+  to { background-position: 0 56px; }
+}
+
+.landing-nav {
+  position: relative;
+  z-index: 2;
+  max-width: 1280px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 20px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.landing-brand { display: flex; align-items: center; gap: 11px; }
+.landing-brand strong { display: block; font: 700 20px "Space Grotesk", sans-serif; letter-spacing: -0.6px; }
+.landing-brand span { display: block; font-size: 8px; letter-spacing: 1.5px; color: #64758d; margin-top: 2px; }
+.landing-nav-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.landing-nav-cta { padding: 9px 14px; }
+
+.landing-hero {
+  position: relative;
+  z-index: 2;
+  max-width: 1280px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 46px 32px 64px;
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  align-items: center;
+  gap: 40px;
+}
+
+.landing-title { font: 700 54px "Space Grotesk", sans-serif; line-height: 1.06; letter-spacing: -1.6px; margin: 0 0 18px; }
+.landing-title span {
+  display: block;
+  background: linear-gradient(100deg, #34d399, #14b8a6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.landing-subtitle { max-width: 540px; color: #94a3b8; font-size: 14px; line-height: 1.65; margin: 0 0 28px; }
+.landing-cta-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.landing-primary-cta { padding: 13px 22px; font-size: 12px; }
+.landing-secondary-cta {
+  padding: 12px 18px; border-radius: 8px; border: 1px solid #2b3443; color: #e2e8f0;
+  text-decoration: none; font-size: 12px; font-weight: 600; transition: border-color 0.2s ease, color 0.2s ease;
+}
+.landing-secondary-cta:hover { border-color: #10b981; color: #34d399; }
+.landing-safety-pills { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 26px; font-size: 11px; color: #8ea0b5; }
+
+.landing-hero-3d { display: grid; place-items: center; min-height: 360px; }
+.hero-cube-stage { position: relative; width: 300px; height: 300px; perspective: 900px; display: grid; place-items: center; transform-style: preserve-3d; }
+.hero-ring { position: absolute; border-radius: 50%; border: 1.5px solid rgba(16, 185, 129, 0.42); box-shadow: 0 0 24px rgba(16, 185, 129, 0.14); pointer-events: none; }
+.hero-ring-outer { width: 290px; height: 290px; animation: orbSpinX 12s linear infinite; }
+.hero-ring-mid { width: 230px; height: 230px; border-color: rgba(20, 184, 166, 0.5); animation: orbSpinY 15s linear infinite reverse; }
+.hero-ring-inner { width: 175px; height: 175px; border-style: dashed; border-color: rgba(52, 211, 153, 0.45); animation: orbSpinZ 18s linear infinite; }
+
+.hero-core-cube { position: relative; width: 108px; height: 108px; transform-style: preserve-3d; animation: cubeRotate3d 14s linear infinite; }
+@keyframes cubeRotate3d {
+  0% { transform: rotateX(22deg) rotateY(0deg); }
+  50% { transform: rotateX(-18deg) rotateY(180deg); }
+  100% { transform: rotateX(22deg) rotateY(360deg); }
+}
+.cube-face {
+  position: absolute; width: 108px; height: 108px; display: grid; place-items: center; color: #34d399;
+  border: 1.5px solid rgba(52, 211, 153, 0.6); border-radius: 14px;
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.2), rgba(10, 12, 16, 0.72));
+  backdrop-filter: blur(8px); box-shadow: inset 0 0 22px rgba(16, 185, 129, 0.16), 0 0 20px rgba(16, 185, 129, 0.14);
+}
+.cube-face.front  { transform: translateZ(54px); }
+.cube-face.back   { transform: rotateY(180deg) translateZ(54px); }
+.cube-face.right  { transform: rotateY(90deg) translateZ(54px); }
+.cube-face.left   { transform: rotateY(-90deg) translateZ(54px); }
+.cube-face.top    { transform: rotateX(90deg) translateZ(54px); }
+.cube-face.bottom { transform: rotateX(-90deg) translateZ(54px); }
+
+.hero-float-badge {
+  position: absolute; display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px;
+  border-radius: 999px; border: 1px solid rgba(52, 211, 153, 0.45); background: rgba(15, 20, 27, 0.86);
+  backdrop-filter: blur(10px); color: #d1fae5; font-size: 10px; font-weight: 600;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
+}
+.badge-top { top: 20px; right: -12px; animation: badgeFloat 4.4s ease-in-out infinite; }
+.badge-bottom { bottom: 24px; left: -18px; animation: badgeFloat 5.2s ease-in-out infinite reverse; }
+@keyframes badgeFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-9px); } }
+
+.landing-features { position: relative; z-index: 2; max-width: 1280px; width: 100%; margin: 0 auto; padding: 16px 32px 60px; }
+.landing-section-head { margin-bottom: 22px; }
+.landing-section-head h2 { font: 700 26px "Space Grotesk", sans-serif; margin: 0 0 6px; }
+.landing-section-head p { color: #8ea0b5; font-size: 13px; margin: 0; }
+.landing-feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; perspective: 1000px; }
+.landing-feature-card {
+  padding: 20px; border-radius: 12px; border: 1px solid #252d3a; background: rgba(20, 25, 33, 0.86);
+  backdrop-filter: blur(6px); transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.24s ease, box-shadow 0.28s ease;
+  transform-style: preserve-3d;
+}
+.landing-feature-card:hover {
+  transform: perspective(900px) rotateX(4deg) rotateY(-4deg) translateY(-5px) translateZ(8px);
+  border-color: rgba(16, 185, 129, 0.6);
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.4), 0 0 22px rgba(16, 185, 129, 0.14);
+}
+.landing-feature-icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; color: #34d399; background: rgba(16, 185, 129, 0.14); margin-bottom: 14px; }
+.landing-feature-card h3 { font: 600 14px "Space Grotesk", sans-serif; margin: 0 0 7px; }
+.landing-feature-card p { font-size: 11px; line-height: 1.6; color: #8ea0b5; margin: 0; }
+
+.landing-footer {
+  position: relative; z-index: 2; margin-top: auto; max-width: 1280px; width: 100%;
+  margin-left: auto; margin-right: auto; padding: 20px 32px 28px; border-top: 1px solid #1e2631;
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  font-size: 9px; letter-spacing: 1px; color: #64758d;
+}
+.landing-footer span { display: inline-flex; align-items: center; gap: 6px; }
+
+.app-shell[data-theme="light"] .landing-page { background: #f4f7f6; color: #0f172a; }
+.app-shell[data-theme="light"] .landing-grid-plane {
+  background-image:
+    linear-gradient(rgba(5, 150, 105, 0.18) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(5, 150, 105, 0.18) 1px, transparent 1px);
+}
+.app-shell[data-theme="light"] .landing-subtitle,
+.app-shell[data-theme="light"] .landing-section-head p,
+.app-shell[data-theme="light"] .landing-feature-card p,
+.app-shell[data-theme="light"] .landing-safety-pills { color: #475569; }
+.app-shell[data-theme="light"] .landing-secondary-cta { border-color: #cbd5d1; color: #0f172a; background: #ffffff; }
+.app-shell[data-theme="light"] .landing-feature-card { background: rgba(255, 255, 255, 0.9); border-color: #dce4e1; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05); }
+.app-shell[data-theme="light"] .cube-face { color: #059669; border-color: rgba(5, 150, 105, 0.55); background: linear-gradient(145deg, rgba(16, 185, 129, 0.16), rgba(255, 255, 255, 0.85)); }
+.app-shell[data-theme="light"] .hero-float-badge { background: rgba(255, 255, 255, 0.92); border-color: #a7f3d0; color: #065f46; }
+.app-shell[data-theme="light"] .landing-footer { border-top-color: #dce4e1; }
+
+@media (max-width: 960px) {
+  .landing-hero { grid-template-columns: 1fr; padding-top: 24px; }
+  .landing-title { font-size: 40px; }
+  .landing-feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .landing-nav { flex-direction: column; align-items: flex-start; padding: 16px 18px; }
+  .landing-hero { padding: 20px 18px 40px; }
+  .landing-title { font-size: 32px; }
+  .landing-features { padding: 10px 18px 40px; }
+  .landing-feature-grid { grid-template-columns: 1fr; }
+  .landing-footer { padding: 16px 18px 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing-grid-plane, .hero-core-cube, .hero-ring, .hero-float-badge { animation: none; }
+  .landing-feature-card:hover { transform: none; }
+}
