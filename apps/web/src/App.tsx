@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 
 import {
@@ -57,6 +57,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sun,
   Terminal,
   X,
   Zap,
@@ -72,6 +73,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { SettingsPage, type LocalUserProfile } from "./SettingsPage";
 import "./App.css";
 
 // DEMO DATA — will be replaced with SonarQube data later.
@@ -184,9 +186,74 @@ function formatIssueType(type: string): string {
   }
 }
 
+function getAutoThemeForHour(hour: number): "light" | "dark" {
+  // Daytime (06:00 – 17:59) -> Morning Light theme; Night (18:00 – 05:59) -> Obsidian Night theme
+  return hour >= 6 && hour < 18 ? "light" : "dark";
+}
+
 function App() {
   // Navigation state
   const [active, setActive] = useState("Overview");
+
+  // Local workspace user profile (Login / Sign Up in Settings page)
+  const [localUser, setLocalUser] = useState<LocalUserProfile | null>(() => {
+    try {
+      const raw = window.localStorage.getItem("nightwatch.localUser");
+      return raw ? (JSON.parse(raw) as LocalUserProfile) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const handleLocalLogin = (profile: LocalUserProfile) => {
+    setLocalUser(profile);
+    try {
+      window.localStorage.setItem(
+        "nightwatch.localUser",
+        JSON.stringify(profile)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleLocalLogout = () => {
+    setLocalUser(null);
+    try {
+      window.localStorage.removeItem("nightwatch.localUser");
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  // Automatic Day/Night theme (with optional manual override)
+  const [themePreference, setThemePreference] = useState<
+    "auto" | "light" | "dark"
+  >("auto");
+  const [autoTheme, setAutoTheme] = useState<"light" | "dark">(() =>
+    getAutoThemeForHour(new Date().getHours())
+  );
+  const resolvedTheme: "light" | "dark" =
+    themePreference === "auto" ? autoTheme : themePreference;
+
+  useEffect(() => {
+    const updateAutoTheme = () => {
+      setAutoTheme(getAutoThemeForHour(new Date().getHours()));
+    };
+    const timer = window.setInterval(updateAutoTheme, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const cycleThemePreference = () => {
+    setThemePreference((prev) =>
+      prev === "auto" ? (autoTheme === "light" ? "dark" : "light") : "auto"
+    );
+  };
+
+  // Smooth precision diamond-reticle cursor refs (zero React re-renders)
+  const cursorRingRef = useRef<HTMLDivElement | null>(null);
+  const cursorDotRef = useRef<HTMLDivElement | null>(null);
+  const cursorGlowRef = useRef<HTMLDivElement | null>(null);
 
   // Live backend state
   const [apiHealth, setApiHealth] =
@@ -768,8 +835,79 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isRepoModalOpen]);
 
+  // Smooth emerald cursor animation (GPU transform, zero React re-renders)
+  useEffect(() => {
+    if (window.matchMedia("(pointer: coarse)").matches) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    let mouseX = -200;
+    let mouseY = -200;
+    let ringX = -200;
+    let ringY = -200;
+    let frameId = 0;
+
+    const onMove = (event: MouseEvent) => {
+      mouseX = event.clientX;
+      mouseY = event.clientY;
+      if (cursorDotRef.current) {
+        cursorDotRef.current.style.transform = `translate3d(${mouseX}px, ${mouseY}px, 0) translate(-50%, -50%)`;
+        cursorDotRef.current.style.opacity = "1";
+      }
+      if (cursorGlowRef.current) {
+        cursorGlowRef.current.style.transform = `translate3d(${mouseX}px, ${mouseY}px, 0) translate(-50%, -50%)`;
+        cursorGlowRef.current.style.opacity = "1";
+      }
+      if (cursorRingRef.current) {
+        cursorRingRef.current.style.opacity = "1";
+      }
+    };
+
+    const onOver = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const interactive = target?.closest(
+        "button, a, select, input, [role='button'], [role='tab']"
+      );
+      if (cursorRingRef.current) {
+        cursorRingRef.current.classList.toggle("active", Boolean(interactive));
+      }
+      if (cursorDotRef.current) {
+        cursorDotRef.current.classList.toggle("active", Boolean(interactive));
+      }
+    };
+
+    const onLeave = () => {
+      if (cursorRingRef.current) cursorRingRef.current.style.opacity = "0";
+      if (cursorDotRef.current) cursorDotRef.current.style.opacity = "0";
+      if (cursorGlowRef.current) cursorGlowRef.current.style.opacity = "0";
+    };
+
+    const animate = () => {
+      ringX += (mouseX - ringX) * 0.14;
+      ringY += (mouseY - ringY) * 0.14;
+      if (cursorRingRef.current) {
+        cursorRingRef.current.style.transform = `translate3d(${ringX}px, ${ringY}px, 0) translate(-50%, -50%) rotate(45deg)`;
+      }
+      frameId = window.requestAnimationFrame(animate);
+    };
+
+    window.addEventListener("mousemove", onMove, { passive: true });
+    window.addEventListener("mouseover", onOver, { passive: true });
+    document.addEventListener("mouseleave", onLeave);
+    frameId = window.requestAnimationFrame(animate);
+
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseover", onOver);
+      document.removeEventListener("mouseleave", onLeave);
+      window.cancelAnimationFrame(frameId);
+    };
+  }, []);
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={resolvedTheme}>
+      <div ref={cursorGlowRef} className="cursor-glow" aria-hidden="true" />
+      <div ref={cursorRingRef} className="cursor-ring" aria-hidden="true" />
+      <div ref={cursorDotRef} className="cursor-dot" aria-hidden="true" />
 
       {/* SIDEBAR */}
       <aside className="sidebar">
@@ -845,17 +983,32 @@ function App() {
             </span>
           </div>
 
-          <button className="nav-item">
+          <button
+            type="button"
+            className={`nav-item ${active === "Settings" ? "active" : ""}`}
+            onClick={() => setActive("Settings")}
+          >
             <Settings size={18} />
             <span>Settings</span>
           </button>
 
-          <div className="profile">
-            <div className="profile-avatar">NW</div>
+          <div
+            className="profile"
+            role="button"
+            tabIndex={0}
+            onClick={() => setActive("Settings")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") setActive("Settings");
+            }}
+            style={{ cursor: "pointer" }}
+          >
+            <div className="profile-avatar">
+              {localUser ? localUser.name.slice(0, 2).toUpperCase() : "NW"}
+            </div>
 
             <div>
-              <strong>NightWatch Admin</strong>
-              <span>Developer</span>
+              <strong>{localUser ? localUser.name : "NightWatch Admin"}</strong>
+              <span>{localUser ? localUser.email : "Developer"}</span>
             </div>
 
             <Settings size={16} />
@@ -896,12 +1049,43 @@ function App() {
               <i />
             </button>
 
+            <button
+              type="button"
+              className="theme-toggle-button"
+              onClick={cycleThemePreference}
+              title={`Theme: ${resolvedTheme} (${themePreference === "auto" ? "Auto day/night" : "Manual override"}). Click to switch.`}
+            >
+              {resolvedTheme === "light" ? (
+                <Sun size={14} />
+              ) : (
+                <Moon size={14} />
+              )}
+              <span>
+                {resolvedTheme === "light" ? "Day" : "Night"}
+                {themePreference === "auto" ? " · Auto" : ""}
+              </span>
+            </button>
+
             <div className="date-label">{formattedToday}</div>
 
           </div>
         </header>
 
-        {/* DASHBOARD */}
+        {/* DASHBOARD OR SETTINGS */}
+        {active === "Settings" ? (
+          <div className="page-content">
+            <SettingsPage
+              themePreference={themePreference}
+              resolvedTheme={resolvedTheme}
+              onChangeTheme={setThemePreference}
+              systemInfo={systemInfo}
+              user={localUser}
+              onLogin={handleLocalLogin}
+              onLogout={handleLocalLogout}
+              onBack={() => setActive("Overview")}
+            />
+          </div>
+        ) : (
         <div id="overview" className="page-content">
 
           {/* WELCOME */}
@@ -1643,7 +1827,11 @@ function App() {
                   <span className="status-pill ready">Ready</span>
                 </div>
 
-                <div className="agent-row">
+                <div
+                  className="agent-row"
+                  role="region"
+                  aria-label="Fix Agent Tirion status"
+                >
                   <div className="agent-icon amber">
                     <Code2 size={18} />
                   </div>
@@ -2260,6 +2448,7 @@ function App() {
           </footer>
 
         </div>
+        )}
       </main>
 
       {/* CONNECT REPOSITORY MODAL */}
