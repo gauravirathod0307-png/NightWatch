@@ -358,6 +358,86 @@ export const startOmegaWorkflow = (payload: {
     }
   );
 
+export interface CommandCheckResult {
+  name: string;
+  command: string;
+  passed: boolean;
+  exitCode: number;
+  durationMs: number;
+  output: string;
+}
+
+export interface SonarSnapshot {
+  projectKey: string;
+  analyzed: boolean;
+  qualityGateStatus: string;
+  totalIssues: number | null;
+  bugs: number | null;
+  vulnerabilities: number | null;
+  codeSmells: number | null;
+  securityHotspots: number | null;
+  issueKeys: string[];
+  capturedAt: string;
+}
+
+export interface VerificationResult {
+  verificationId: string;
+  projectKey: string;
+  passed: boolean;
+  apiBuild: CommandCheckResult;
+  webBuild: CommandCheckResult;
+  before: SonarSnapshot;
+  after: SonarSnapshot;
+  resolvedIssueKeys: string[];
+  newIssueKeys: string[];
+  summary: string;
+  verifiedAt: string;
+}
+
+export interface MorningReport {
+  reportId: string;
+  projectKey: string;
+  generatedAt: string;
+  reportMarkdownPath: string;
+  reportJsonPath: string;
+  qualityGateStatus: string;
+  totalIssues: number | null;
+  bugs: number | null;
+  vulnerabilities: number | null;
+  codeSmells: number | null;
+  riskyCount: number;
+  tirionRunsTotal: number;
+  tirionRunsFailed: number;
+  tirionRunsAwaitingVerification: number;
+  omegaWorkflowsTotal: number;
+  omegaWorkflowsCompleted: number;
+  verificationPassed: boolean | null;
+  verifiedFixedCount: number;
+  markdown: string;
+}
+
+export const getLatestVerification = () =>
+  apiRequest<{ verification: VerificationResult | null }>(
+    "/api/verification/latest"
+  );
+
+export const runVerification = (projectKey?: string) =>
+  apiRequest<VerificationResult>("/api/verification/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(projectKey ? { projectKey } : {}),
+  });
+
+export const getLatestMorningReport = () =>
+  apiRequest<{ report: MorningReport | null }>("/api/reports/latest");
+
+export const generateMorningReport = (projectKey?: string) =>
+  apiRequest<MorningReport>("/api/reports/morning", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(projectKey ? { projectKey } : {}),
+  });
+
 export const resumeOmegaWorkflow = (workflowId: string) =>
   apiRequest<OmegaWorkflow>(
     `/api/omega/workflows/${encodeURIComponent(workflowId)}/resume`,

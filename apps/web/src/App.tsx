@@ -18,6 +18,10 @@ import {
   getOmegaWorkflows,
   startOmegaWorkflow,
   resumeOmegaWorkflow,
+  getLatestVerification,
+  runVerification,
+  getLatestMorningReport,
+  generateMorningReport,
   type HealthResponse,
   type SystemResponse,
   type Repository,
@@ -30,6 +34,8 @@ import {
   type TirionRunRecord,
   type OmegaStatusResponse,
   type OmegaWorkflow,
+  type VerificationResult,
+  type MorningReport,
 } from "./services/api";
 
 import {
@@ -540,6 +546,143 @@ function App() {
   const [omegaRunning, setOmegaRunning] = useState<boolean>(false);
   const [omegaError, setOmegaError] = useState<string | null>(null);
 
+  // Phase 7: Verification & Morning Engineering Report state
+  const [latestVerification, setLatestVerification] =
+    useState<VerificationResult | null>(null);
+  const [morningReport, setMorningReport] = useState<MorningReport | null>(null);
+  const [verifying, setVerifying] = useState<boolean>(false);
+  const [generatingReport, setGeneratingReport] = useState<boolean>(false);
+  const [verificationError, setVerificationError] = useState<string | null>(
+    null
+  );
+
+  // UI filter for bug & debt queue
+  const [issueFilter, setIssueFilter] = useState<
+    "all" | "bugs" | "vulnerabilities" | "smells" | "approval"
+  >("all");
+
+  const loadVerificationAndReport = useCallback(async () => {
+    try {
+      const [verData, repData] = await Promise.all([
+        getLatestVerification(),
+        getLatestMorningReport(),
+      ]);
+      setLatestVerification(verData.verification);
+      setMorningReport(repData.report);
+    } catch {
+      // Keep null if backend doesn't have saved artifacts yet
+    }
+  }, []);
+
+  const handleRunVerification = async () => {
+    const projectKey =
+      priorityQueue?.projectKey ||
+      sonarAnalysis?.projectKey ||
+      sonarProjectKeyInput.trim() ||
+      undefined;
+    setVerifying(true);
+    setVerificationError(null);
+    try {
+      const result = await runVerification(projectKey);
+      setLatestVerification(result);
+    } catch (error) {
+      setVerificationError(
+        error instanceof Error
+          ? error.message
+          : "Unable to run automated verification."
+      );
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleGenerateMorningReport = async () => {
+    const projectKey =
+      priorityQueue?.projectKey ||
+      sonarAnalysis?.projectKey ||
+      sonarProjectKeyInput.trim() ||
+      undefined;
+    setGeneratingReport(true);
+    setVerificationError(null);
+    try {
+      const report = await generateMorningReport(projectKey);
+      setMorningReport(report);
+    } catch (error) {
+      setVerificationError(
+        error instanceof Error
+          ? error.message
+          : "Unable to generate morning report."
+      );
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
+
+  const scrollToSection = (navName: string) => {
+    setActive(navName);
+    const idMap: Record<string, string> = {
+      Overview: "overview",
+      Repositories: "repositories",
+      "Debt Queue": "debt-queue",
+      "AI Agents": "agents",
+      "Activity Logs": "activity",
+    };
+    const targetId = idMap[navName];
+    if (!targetId) return;
+    const element = document.getElementById(targetId);
+    if (element) {
+      element.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const formattedToday = new Date()
+    .toLocaleDateString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    })
+    .toUpperCase();
+
+  const filteredQueueIssues = (priorityQueue?.queue ?? []).filter((issue) => {
+    if (issueFilter === "bugs") return issue.type.toUpperCase() === "BUG";
+    if (issueFilter === "vulnerabilities") {
+      return (
+        issue.type.toUpperCase() === "VULNERABILITY" ||
+        issue.type.toUpperCase() === "SECURITY_HOTSPOT"
+      );
+    }
+    if (issueFilter === "smells") {
+      return issue.type.toUpperCase() === "CODE_SMELL";
+    }
+    if (issueFilter === "approval") return issue.requiresHumanApproval;
+    return true;
+  });
+
+  const liveActivities = [
+    ...tirionRuns.slice(0, 4).map((run) => ({
+      id: run.runId,
+      title: `Tirion ${run.status === "failed" ? "attempt failed" : "fix run"} · ${run.file}`,
+      detail: `${run.rule} · Attempt ${run.attemptNumber}/${run.maxAttempts} · ${run.branchName}`,
+      icon: Code2,
+    })),
+    ...omegaWorkflows.slice(0, 3).map((wf) => ({
+      id: wf.workflowId,
+      title: `Omega workflow ${wf.status}`,
+      detail: `${wf.projectKey} · ${wf.mode} mode · ${wf.workflowId}`,
+      icon: Bot,
+    })),
+    ...(morningReport
+      ? [
+          {
+            id: morningReport.reportId,
+            title: "Morning Engineering Report generated",
+            detail: `${morningReport.projectKey} · QG: ${morningReport.qualityGateStatus}`,
+            icon: ShieldCheck,
+          },
+        ]
+      : []),
+  ].slice(0, 6);
+
   const loadOmegaInfo = useCallback(async () => {
     try {
       const [status, workflowsData] = await Promise.all([
@@ -604,11 +747,12 @@ function App() {
     }
   };
 
-  // Fetch live Tirion CLI status and run history once on load
+  // Fetch live Tirion CLI status, Omega workflows, and Phase 7 reports once on load
   useEffect(() => {
     void loadTirionInfo();
     void loadOmegaInfo();
-  }, [loadTirionInfo, loadOmegaInfo]);
+    void loadVerificationAndReport();
+  }, [loadTirionInfo, loadOmegaInfo, loadVerificationAndReport]);
 
   // Close the repository modal with Escape
   useEffect(() => {
@@ -663,14 +807,16 @@ function App() {
               className={`nav-item ${
                 active === item.name ? "active" : ""
               }`}
-              onClick={() => setActive(item.name)}
+              onClick={() => scrollToSection(item.name)}
             >
               <item.icon size={18} />
 
               <span>{item.name}</span>
 
               {item.name === "Debt Queue" && (
-                <span className="nav-count">12</span>
+                <span className="nav-count">
+                  {priorityQueue?.analyzed ? priorityQueue.summary.total : "0"}
+                </span>
               )}
             </button>
           ))}
@@ -750,13 +896,13 @@ function App() {
               <i />
             </button>
 
-            <div className="date-label">18 DEC 2026</div>
+            <div className="date-label">{formattedToday}</div>
 
           </div>
         </header>
 
         {/* DASHBOARD */}
-        <div className="page-content">
+        <div id="overview" className="page-content">
 
           {/* WELCOME */}
           <motion.div
@@ -768,16 +914,16 @@ function App() {
             <div>
               <div className="eyebrow">
                 <span className="eyebrow-line" />
-                YOUR OVERNIGHT ENGINEERING CREW
+                AUTONOMOUS BUG-FIXING &amp; MAINTENANCE
               </div>
 
               <h1>
-                Good evening, Engineer <span>?</span>
+                NightWatch Control Center
               </h1>
 
               <p>
-                Your codebase deserves a cleaner morning.
-                Here's your operations overview.
+                Detect real bugs with SonarQube, prioritize safely, fix on
+                isolated branches with Tirion, and verify before morning.
               </p>
             </div>
 
@@ -792,21 +938,81 @@ function App() {
 
           </motion.div>
 
+          {/* LIVE AUTONOMOUS PIPELINE STRIP */}
+          <div className="pipeline-strip" aria-label="Autonomous maintenance pipeline">
+            <div className={`pipeline-step ${connectedRepository || repositoryData ? "ok" : "idle"}`}>
+              <span className="pipeline-dot" />
+              <strong>1. GitHub</strong>
+              <span>{connectedRepository ? connectedRepository.name : "Select repo"}</span>
+            </div>
+            <div className={`pipeline-step ${sonarAnalysis?.analyzed ? (sonarAnalysis.qualityGate.status === "OK" ? "ok" : "warn") : "idle"}`}>
+              <span className="pipeline-dot" />
+              <strong>2. SonarQube</strong>
+              <span>
+                {sonarAnalysis?.analyzed
+                  ? `QG: ${sonarAnalysis.qualityGate.status}`
+                  : "Awaiting scan"}
+              </span>
+            </div>
+            <div className={`pipeline-step ${priorityQueue?.analyzed ? "ok" : "idle"}`}>
+              <span className="pipeline-dot" />
+              <strong>3. Prioritize</strong>
+              <span>
+                {priorityQueue?.analyzed
+                  ? `${priorityQueue.summary.total} ranked`
+                  : "Pending"}
+              </span>
+            </div>
+            <div className={`pipeline-step ${tirionStatus?.installed ? "ok" : "idle"}`}>
+              <span className="pipeline-dot" />
+              <strong>4. Tirion</strong>
+              <span>
+                {tirionStatus?.installed
+                  ? `${tirionRuns.length} run${tirionRuns.length === 1 ? "" : "s"}`
+                  : "Offline"}
+              </span>
+            </div>
+            <div className={`pipeline-step ${omegaStatus?.available ? "ok" : "idle"}`}>
+              <span className="pipeline-dot" />
+              <strong>5. Omega</strong>
+              <span>
+                {omegaStatus?.available
+                  ? `${omegaWorkflows.length} workflow${omegaWorkflows.length === 1 ? "" : "s"}`
+                  : "Offline"}
+              </span>
+            </div>
+            <div className={`pipeline-step ${latestVerification ? (latestVerification.passed ? "ok" : "warn") : "idle"}`}>
+              <span className="pipeline-dot" />
+              <strong>6. Verify</strong>
+              <span>
+                {latestVerification
+                  ? latestVerification.passed
+                    ? "PASSED"
+                    : "NEEDS FIX"
+                  : "Not run"}
+              </span>
+            </div>
+          </div>
+
           {/* SECTION HEADING */}
           <div className="section-heading">
 
             <div>
-              <h2>Operations overview</h2>
+              <h2>Bug-fixing operations</h2>
 
               <p>
-                Live platform metrics{" "}
-                <span className="sample-tag">DEMO DATA</span>
+                Live telemetry from GitHub, SonarQube, Tirion, and Omega
               </p>
             </div>
 
-            <button className="period-button">
-              Last 7 days
-              <ChevronDown size={15} />
+            <button
+              type="button"
+              className="period-button"
+              onClick={() => void handleRunVerification()}
+              disabled={verifying}
+            >
+              <ShieldCheck size={14} />
+              {verifying ? "Verifying builds..." : "Run verification"}
             </button>
 
           </div>
@@ -886,7 +1092,7 @@ function App() {
 
             </motion.div>
 
-            {/* DEMO METRIC */}
+            {/* VERIFIED FIXES — LIVE FROM PHASE 7 VERIFICATION */}
             <motion.div
               className="stat-card"
               initial={{ opacity: 0, y: 15 }}
@@ -895,16 +1101,22 @@ function App() {
             >
 
               <div className="stat-top">
-                <span>Issues resolved</span>
+                <span>Verified fixes</span>
                 <div className="stat-icon green">
                   <CheckCircle2 size={19} />
                 </div>
               </div>
 
-              <div className="stat-value">86</div>
+              <div className="stat-value">
+                {latestVerification
+                  ? latestVerification.resolvedIssueKeys.length
+                  : 0}
+              </div>
 
               <div className="stat-foot">
-                Demo metric · Not yet connected
+                {latestVerification
+                  ? `API ${latestVerification.apiBuild.passed ? "PASS" : "FAIL"} · Web ${latestVerification.webBuild.passed ? "PASS" : "FAIL"}`
+                  : "Run verification to compare before/after"}
               </div>
 
             </motion.div>
@@ -1363,8 +1575,8 @@ function App() {
               </div>
             </section>
 
-            {/* AGENT OPERATIONS — PLACEHOLDER */}
-            <section className="panel agent-panel">
+            {/* AGENT OPERATIONS — LIVE */}
+            <section id="agents" className="panel agent-panel">
 
               <div className="panel-heading">
 
@@ -1536,7 +1748,7 @@ function App() {
           <div className="bottom-grid">
 
             {/* PRIORITY DEBT QUEUE — PHASE 3 PRIORITIZED QUEUE */}
-            <section className="panel debt-panel">
+            <section id="debt-queue" className="panel debt-panel">
 
               <div className="panel-heading">
 
@@ -1582,8 +1794,49 @@ function App() {
                   </div>
                 )}
 
+              {priorityQueue &&
+                priorityQueue.analyzed &&
+                priorityQueue.summary.total > 0 && (
+                  <div className="queue-filter-bar" role="tablist">
+                    {[
+                      { id: "all", label: "All" },
+                      { id: "bugs", label: "Bugs" },
+                      { id: "vulnerabilities", label: "Security" },
+                      { id: "smells", label: "Code Smells" },
+                      { id: "approval", label: "Needs Approval" },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={issueFilter === tab.id}
+                        className={`queue-filter-pill ${
+                          issueFilter === tab.id ? "active" : ""
+                        }`}
+                        onClick={() =>
+                          setIssueFilter(
+                            tab.id as
+                              | "all"
+                              | "bugs"
+                              | "vulnerabilities"
+                              | "smells"
+                              | "approval"
+                          )
+                        }
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
               {tirionMessage && (
-                <div className="repository-state empty" role="status">
+                <div
+                  className="repository-state empty"
+                  role="region"
+                  aria-label="Tirion run completed"
+                  tabIndex={0}
+                >
                   <CheckCircle2 size={16} />
                   <div>
                     <strong>Tirion run completed</strong>
@@ -1624,8 +1877,19 @@ function App() {
                         </p>
                       </div>
                     </div>
+                  ) : filteredQueueIssues.length === 0 ? (
+                    <div className="repository-state empty">
+                      <Search size={18} />
+                      <div>
+                        <strong>No issues match this filter</strong>
+                        <p>
+                          Switch back to <strong>All</strong> to view every
+                          prioritized SonarQube finding.
+                        </p>
+                      </div>
+                    </div>
                   ) : (
-                    priorityQueue.queue.slice(0, 10).map((issue) => (
+                    filteredQueueIssues.slice(0, 10).map((issue) => (
                       <div className="issue-row priority-issue-row" key={issue.key}>
                         <span
                           className={`priority-pill ${issue.priorityLevel.toLowerCase()}`}
@@ -1763,17 +2027,30 @@ function App() {
 
             </section>
 
-            {/* DEMO ACTIVITY */}
-            <section className="panel activity-panel">
+            {/* LIVE ACTIVITY LOGS */}
+            <section id="activity" className="panel activity-panel">
 
               <div className="panel-heading">
 
                 <div>
                   <h3>Recent activity</h3>
-                  <p>Latest platform events</p>
+                  <p>
+                    {liveActivities.length > 0
+                      ? "Live Tirion, Omega, and report events"
+                      : "Latest platform events"}
+                  </p>
                 </div>
 
-                <button className="icon-button">
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Refresh activity"
+                  onClick={() => {
+                    void loadTirionInfo();
+                    void loadOmegaInfo();
+                    void loadVerificationAndReport();
+                  }}
+                >
                   <Terminal size={17} />
                 </button>
 
@@ -1781,31 +2058,178 @@ function App() {
 
               <div className="activity-list">
 
-                {activities.map((event) => (
-                  <div className="activity-row" key={event.title}>
+                {(liveActivities.length > 0 ? liveActivities : activities).map(
+                  (event) => (
+                    <div
+                      className="activity-row"
+                      key={"id" in event ? String(event.id) : event.title}
+                    >
 
-                    <div className="activity-icon">
-                      <event.icon size={16} />
+                      <div className="activity-icon">
+                        <event.icon size={16} />
+                      </div>
+
+                      <div>
+                        <strong>{event.title}</strong>
+                        <span>{event.detail}</span>
+                      </div>
+
                     </div>
-
-                    <div>
-                      <strong>{event.title}</strong>
-                      <span>{event.detail}</span>
-                    </div>
-
-                  </div>
-                ))}
+                  )
+                )}
 
               </div>
 
               <div className="activity-footer">
                 <CircleDot size={13} />
-                Demo activity · Live events not connected
+                {liveActivities.length > 0
+                  ? `Showing ${liveActivities.length} real execution events`
+                  : "No runs recorded yet · Start a workflow or fix to log events"}
               </div>
 
             </section>
 
           </div>
+
+          {/* PHASE 7: AUTOMATED VERIFICATION & MORNING REPORT */}
+          <section id="verification" className="panel verification-panel">
+            <div className="panel-heading">
+              <div>
+                <h3>Verification &amp; Morning Engineering Report</h3>
+                <p>
+                  Run real API + Web production builds, compare SonarQube
+                  before/after, and generate a judge-ready report.
+                </p>
+              </div>
+
+              <div className="repositories-header-actions">
+                <button
+                  type="button"
+                  className="refresh-repositories-button"
+                  onClick={() => void handleRunVerification()}
+                  disabled={verifying}
+                >
+                  <ShieldCheck size={13} />
+                  {verifying ? "Verifying..." : "Run verification"}
+                </button>
+
+                <button
+                  type="button"
+                  className="fix-tirion-button"
+                  onClick={() => void handleGenerateMorningReport()}
+                  disabled={generatingReport}
+                >
+                  {generatingReport
+                    ? "Generating..."
+                    : "Generate morning report"}
+                </button>
+              </div>
+            </div>
+
+            {verificationError && (
+              <div className="repository-inline-error" role="alert">
+                <span>{verificationError}</span>
+              </div>
+            )}
+
+            <div className="verification-grid">
+              <div className="verification-card">
+                <div className="verification-card-top">
+                  <strong>Latest Verification</strong>
+                  <span
+                    className={`quality-gate-pill ${
+                      latestVerification
+                        ? latestVerification.passed
+                          ? "ok"
+                          : "error"
+                        : "pending"
+                    }`}
+                  >
+                    {latestVerification
+                      ? latestVerification.passed
+                        ? "PASSED"
+                        : "NOT PASSED"
+                      : "NOT RUN"}
+                  </span>
+                </div>
+
+                {latestVerification ? (
+                  <div className="verification-details">
+                    <div>
+                      <span>API Build</span>
+                      <strong
+                        className={
+                          latestVerification.apiBuild.passed
+                            ? "text-ok"
+                            : "text-err"
+                        }
+                      >
+                        {latestVerification.apiBuild.passed ? "PASS" : "FAIL"} (
+                        {Math.round(latestVerification.apiBuild.durationMs / 100) /
+                          10}
+                        s)
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Web Build</span>
+                      <strong
+                        className={
+                          latestVerification.webBuild.passed
+                            ? "text-ok"
+                            : "text-err"
+                        }
+                      >
+                        {latestVerification.webBuild.passed ? "PASS" : "FAIL"} (
+                        {Math.round(latestVerification.webBuild.durationMs / 100) /
+                          10}
+                        s)
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Quality Gate</span>
+                      <strong>
+                        {latestVerification.before.qualityGateStatus} →{" "}
+                        {latestVerification.after.qualityGateStatus}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Verified Fixed</span>
+                      <strong>
+                        {latestVerification.resolvedIssueKeys.length} resolved ·{" "}
+                        {latestVerification.newIssueKeys.length} new
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="verification-empty">
+                    Click <strong>Run verification</strong> to run real builds
+                    and capture your before/after SonarQube snapshot.
+                  </p>
+                )}
+              </div>
+
+              <div className="verification-card">
+                <div className="verification-card-top">
+                  <strong>Morning Engineering Report</strong>
+                  <span className="quality-gate-pill pending">
+                    {morningReport ? morningReport.reportId : "NONE YET"}
+                  </span>
+                </div>
+
+                {morningReport ? (
+                  <pre className="report-preview">
+                    {morningReport.markdown.slice(0, 900)}
+                  </pre>
+                ) : (
+                  <p className="verification-empty">
+                    Click <strong>Generate morning report</strong> to compile
+                    real SonarQube, Tirion, Omega, and verification logs into
+                    Markdown.
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
 
           {/* FOOTER */}
           <footer className="footer">
