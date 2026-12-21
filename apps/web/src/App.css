@@ -1,7 +1,7 @@
 @import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap");
 
 :root {
-  font-family: "DM Sans", sans-serif;
+  font-family: "DM Sans", sans-serif, sans-serif;
   color: #edf2f7;
   background: #070707;
   font-synthesis: none;
@@ -17,7 +17,7 @@ button { font: inherit; cursor: pointer; }
 .sidebar { width: 248px; flex-shrink: 0; min-height: 100vh; background: #0d0d0d; border-right: 1px solid #242424; padding: 25px 16px 17px; display: flex; flex-direction: column; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 7px 31px; }
 .brand-icon { width: 39px; height: 39px; display: grid; place-items: center; color: #0a0a0a; background: linear-gradient(135deg,#d6aa45,#c49532); border-radius: 12px; }
-.brand strong { display: block; font: 700 21px "Space Grotesk"; letter-spacing: -.8px; }
+.brand strong { display: block; font: 700 21px "Space Grotesk", sans-serif; letter-spacing: -.8px; }
 .brand span { display: block; color: #64758d; font-size: 8px; letter-spacing: 1.35px; margin-top: 3px; }
 .workspace-label,.nav-label { color: #64748b; font-size: 9px; letter-spacing: 1.5px; font-weight: 700; padding: 0 8px 10px; }
 .workspace { display: flex; align-items: center; gap: 9px; padding: 10px 8px; border: 1px solid #26354a; border-radius: 9px; margin-bottom: 31px; }
