@@ -10,6 +10,7 @@ import {
   getSonarQubeAnalysis,
   createSonarQubeProject,
   scanRepositoryWithSonarQube,
+  getSonarScanStatus,
   getPriorityQueue,
   updateIssueStatus,
   getTirionStatus,
@@ -75,67 +76,21 @@ import {
 } from "recharts";
 
 import { LandingPage } from "./LandingPage";
-import { SettingsPage, type LocalUserProfile } from "./SettingsPage";
+import { RepositoriesPage } from "./RepositoriesPage";
+import nightwatchLogo from "./assets/nightforge-moon-logo.png";
+import { DebtQueuePage } from "./DebtQueuePage";
+import { SettingsPage } from "./SettingsPage";
+import { AICompanion } from "./components/companion/AICompanion";
+import { RouteTransitionBar } from "./components/common/RouteTransitionBar";
+import { MorningReportModal } from "./components/common/MorningReportModal";
 import "./App.css";
-
-// DEMO DATA — will be replaced with SonarQube data later.
-const chartData = [
-  { day: "Mon", issues: 42 },
-  { day: "Tue", issues: 38 },
-  { day: "Wed", issues: 35 },
-  { day: "Thu", issues: 29 },
-  { day: "Fri", issues: 31 },
-  { day: "Sat", issues: 23 },
-  { day: "Sun", issues: 18 },
-];
-
-const issues = [
-  {
-    title: "Refactor duplicated authentication logic",
-    file: "src/auth/session.ts",
-    type: "Code Smell",
-    severity: "High",
-    points: "45 min",
-  },
-  {
-    title: "Remove unused database connection",
-    file: "src/db/connection.ts",
-    type: "Bug",
-    severity: "Medium",
-    points: "20 min",
-  },
-  {
-    title: "Improve exception handling",
-    file: "src/api/handler.ts",
-    type: "Code Smell",
-    severity: "Low",
-    points: "15 min",
-  },
-];
-
-const activities = [
-  {
-    title: "Repository analysis completed",
-    detail: "SonarQube analysis · 2 min ago",
-    icon: ShieldCheck,
-  },
-  {
-    title: "Technical debt prioritized",
-    detail: "Omega Orchestrator · 8 min ago",
-    icon: Zap,
-  },
-  {
-    title: "Workflow initialized",
-    detail: "NightWatch Worker · 15 min ago",
-    icon: Bot,
-  },
-];
+import "./styles/command-center.css";
+import "./styles/cartoon-theme.css";
 
 const navigation = [
   { name: "Overview", icon: LayoutDashboard },
   { name: "Repositories", icon: GitBranch },
   { name: "Debt Queue", icon: Code2 },
-  { name: "AI Agents", icon: Bot },
   { name: "Activity Logs", icon: Activity },
 ];
 
@@ -206,37 +161,21 @@ function App() {
   // Navigation state
   const [active, setActive] = useState("Overview");
   const [showLanding, setShowLanding] = useState<boolean>(true);
-
-  // Local workspace user profile (Login / Sign Up in Settings page)
-  const [localUser, setLocalUser] = useState<LocalUserProfile | null>(() => {
+  const [isCompanionOpen, setIsCompanionOpen] = useState<boolean>(false);
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
+  const [isMorningReportOpen, setIsMorningReportOpen] = useState<boolean>(false);
+  const [repoHistory, setRepoHistory] = useState<Repository[]>(() => {
     try {
-      const raw = window.localStorage.getItem("nightwatch.localUser");
-      return raw ? (JSON.parse(raw) as LocalUserProfile) : null;
+      const raw = window.localStorage.getItem("nightwatch.repoHistory");
+      return raw ? (JSON.parse(raw) as Repository[]) : [];
     } catch {
-      return null;
+      return [];
     }
   });
-
-  const handleLocalLogin = (profile: LocalUserProfile) => {
-    setLocalUser(profile);
-    try {
-      window.localStorage.setItem(
-        "nightwatch.localUser",
-        JSON.stringify(profile)
-      );
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const handleLocalLogout = () => {
-    setLocalUser(null);
-    try {
-      window.localStorage.removeItem("nightwatch.localUser");
-    } catch {
-      // Ignore storage errors
-    }
-  };
+  const [savedIssueStatuses, setSavedIssueStatuses] = useState<
+    Record<string, TrackedIssueStatus>
+  >({});
 
   // Automatic Day/Night theme (with optional manual override)
   const [themePreference, setThemePreference] = useState<
@@ -262,10 +201,7 @@ function App() {
     );
   };
 
-  // Smooth precision diamond-reticle cursor refs (zero React re-renders)
-  const cursorRingRef = useRef<HTMLDivElement | null>(null);
-  const cursorDotRef = useRef<HTMLDivElement | null>(null);
-  const cursorGlowRef = useRef<HTMLDivElement | null>(null);
+  // Pure star particle trail cursor (no circle or dot around pointer)
 
   // Live backend state
   const [apiHealth, setApiHealth] =
@@ -332,6 +268,9 @@ function App() {
     useState<boolean>(false);
   const [sonarScanning, setSonarScanning] = useState<boolean>(false);
   const [sonarNotice, setSonarNotice] = useState<string | null>(null);
+  const autoScanAttemptedRef = useRef<Set<string>>(new Set());
+  const scanPollTimerRef = useRef<number | null>(null);
+  const activeScanProjectKeyRef = useRef<string | null>(null);
 
   // Phase 3: Prioritized issue queue state
   const [priorityQueue, setPriorityQueue] =
@@ -392,58 +331,162 @@ function App() {
     }
   };
 
-  const loadSonarQubeData = useCallback(async (projectKeyOverride?: string) => {
-    setSonarLoading(true);
-    setSonarError(null);
-    setSonarNotice(null);
-    setSonarAnalysis(null);
-    setPriorityQueue(null);
-
-    try {
-      const status = await getSonarQubeStatus();
-      setSonarStatus(status);
-
-      if (!status.connected) {
-        setSonarError(status.message);
-        return;
-      }
-
-      const keyToFetch =
-        projectKeyOverride?.trim() || status.defaultProjectKey || "";
-
-      if (!keyToFetch) {
-        setSonarError(
-          "Connected to SonarQube, but no project key is set. Add SONAR_PROJECT_KEY to .env or enter one below."
-        );
-        return;
-      }
-
-      setSonarProjectKeyInput(keyToFetch);
-
-      const [analysis, queueData] = await Promise.all([
-        getSonarQubeAnalysis(keyToFetch),
-        getPriorityQueue(keyToFetch),
-      ]);
-      setSonarAnalysis(analysis);
-      setPriorityQueue(queueData);
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Unable to fetch SonarQube analysis.";
-      setSonarError(message);
-    } finally {
-      setSonarLoading(false);
+  const stopScanPolling = useCallback(() => {
+    if (scanPollTimerRef.current !== null) {
+      window.clearInterval(scanPollTimerRef.current);
+      scanPollTimerRef.current = null;
     }
+    activeScanProjectKeyRef.current = null;
   }, []);
+
+  useEffect(() => {
+    return () => {
+      stopScanPolling();
+    };
+  }, [stopScanPolling]);
+
+  const loadSonarQubeData = useCallback(
+    async (
+      projectKeyOverride?: string,
+      options?: { preserveNotice?: boolean }
+    ): Promise<
+      "analyzed" | "not_analyzed" | "not_found" | "not_connected" | "error"
+    > => {
+      setSonarLoading(true);
+      setSonarError(null);
+      if (!options?.preserveNotice) {
+        setSonarNotice(null);
+      }
+      setSonarAnalysis(null);
+      setPriorityQueue(null);
+
+      try {
+        const status = await getSonarQubeStatus();
+        setSonarStatus(status);
+
+        if (!status.connected) {
+          setSonarError(status.message);
+          return "not_connected";
+        }
+
+        const keyToFetch =
+          projectKeyOverride?.trim() || status.defaultProjectKey || "";
+
+        if (!keyToFetch) {
+          setSonarError(
+            "Connected to SonarQube, but no project key is set. Add SONAR_PROJECT_KEY to .env or enter one below."
+          );
+          return "not_connected";
+        }
+
+        setSonarProjectKeyInput(keyToFetch);
+
+        const [analysis, queueData] = await Promise.all([
+          getSonarQubeAnalysis(keyToFetch),
+          getPriorityQueue(keyToFetch),
+        ]);
+        setSonarAnalysis(analysis);
+        setPriorityQueue(queueData);
+        return analysis.analyzed ? "analyzed" : "not_analyzed";
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Unable to fetch SonarQube analysis.";
+        setSonarError(message);
+        return message.toLowerCase().includes("not found")
+          ? "not_found"
+          : "error";
+      } finally {
+        setSonarLoading(false);
+      }
+    },
+    []
+  );
+
+  const pollScanUntilDone = useCallback(
+    (projectKey: string) => {
+      stopScanPolling();
+      activeScanProjectKeyRef.current = projectKey;
+      setSonarScanning(true);
+
+      const checkOnce = async () => {
+        try {
+          const { scan } = await getSonarScanStatus(projectKey);
+          if (activeScanProjectKeyRef.current !== projectKey) return;
+
+          if (!scan) {
+            return;
+          }
+
+          if (scan.status === "running") {
+            setSonarNotice(
+              scan.message || "Running automatic SonarQube analysis..."
+            );
+            return;
+          }
+
+          stopScanPolling();
+          setSonarScanning(false);
+
+          if (scan.status === "completed") {
+            setSonarError(null);
+            setSonarNotice(
+              "SonarQube analysis finished. Live issues and Quality Gate loaded."
+            );
+            await loadSonarQubeData(projectKey, { preserveNotice: true });
+          } else {
+            setSonarNotice(null);
+            setSonarError(
+              scan.error || scan.message || "SonarQube scan failed."
+            );
+          }
+        } catch {
+          // Keep polling on transient network blips.
+        }
+      };
+
+      void checkOnce();
+      scanPollTimerRef.current = window.setInterval(() => {
+        void checkOnce();
+      }, 3000);
+    },
+    [loadSonarQubeData, stopScanPolling]
+  );
+
+  const issueStatusMap: Record<string, TrackedIssueStatus> = {
+    ...Object.fromEntries(
+      (priorityQueue?.queue ?? []).map((item) => [item.key, item.trackedStatus])
+    ),
+    ...savedIssueStatuses,
+  };
+
+  const handleRemoveFromHistory = (repoId: number) => {
+    setRepoHistory((prev) => {
+      const next = prev.filter((item) => item.id !== repoId);
+      try {
+        window.localStorage.setItem(
+          "nightwatch.repoHistory",
+          JSON.stringify(next)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const handleIssueStatusChange = async (
     issueKey: string,
     newStatus: TrackedIssueStatus
-  ) => {
+  ): Promise<boolean> => {
     setUpdatingIssueKey(issueKey);
     try {
-      await updateIssueStatus(issueKey, newStatus);
+      const response = await updateIssueStatus(issueKey, newStatus);
+      setSavedIssueStatuses((prev) => ({
+        ...prev,
+        [issueKey]: newStatus,
+      }));
       setPriorityQueue((prev) =>
         prev
           ? {
@@ -456,12 +499,22 @@ function App() {
             }
           : prev
       );
+      if (newStatus === "approved" && response.merge) {
+        pushNotification(
+          response.merge.merged ? "success" : "info",
+          response.merge.merged ? "Merged into main" : "Approved (merge note)",
+          response.merge.message
+        );
+      }
+      return true;
     } catch (error) {
-      setSonarError(
+      const msg =
         error instanceof Error
           ? error.message
-          : "Unable to update issue status."
-      );
+          : "Unable to update issue status.";
+      setSonarError(msg);
+      pushNotification("error", "Status update failed", msg);
+      return false;
     } finally {
       setUpdatingIssueKey(null);
     }
@@ -498,6 +551,52 @@ function App() {
     }
   };
 
+  const startRepositoryScan = useCallback(
+    async (repo: Repository, projectKey: string) => {
+      autoScanAttemptedRef.current.add(projectKey);
+      setSonarScanning(true);
+      setSonarError(null);
+      setSonarNotice(
+        `Starting automatic SonarQube analysis for ${repo.fullName}...`
+      );
+
+      try {
+        const record = await scanRepositoryWithSonarQube({
+          repoUrl: repo.url,
+          projectKey,
+          name: repo.name,
+          visibility: repo.visibility,
+          async: true,
+        });
+        if (record.status === "completed") {
+          setSonarScanning(false);
+          setSonarNotice(
+            "SonarQube analysis finished. Live issues and Quality Gate loaded."
+          );
+          await loadSonarQubeData(projectKey, { preserveNotice: true });
+          return;
+        }
+        if (record.status === "failed") {
+          setSonarScanning(false);
+          setSonarNotice(null);
+          setSonarError(record.error || record.message);
+          return;
+        }
+        setSonarNotice(record.message);
+        pollScanUntilDone(projectKey);
+      } catch (error) {
+        setSonarScanning(false);
+        setSonarNotice(null);
+        setSonarError(
+          error instanceof Error
+            ? error.message
+            : "Unable to scan repository with SonarQube."
+        );
+      }
+    },
+    [loadSonarQubeData, pollScanUntilDone]
+  );
+
   const handleScanRepository = async () => {
     if (!connectedRepository) return;
 
@@ -505,31 +604,7 @@ function App() {
       sonarProjectKeyInput.trim() ||
       deriveSonarProjectKey(connectedRepository);
 
-    setSonarScanning(true);
-    setSonarError(null);
-    setSonarNotice(null);
-
-    try {
-      void scanRepositoryWithSonarQube({
-        repoUrl: connectedRepository.url,
-        projectKey,
-        name: connectedRepository.name,
-        visibility: connectedRepository.visibility,
-      }).catch((error) => {
-        setSonarError(
-          error instanceof Error
-            ? error.message
-            : "Unable to scan repository with SonarQube."
-        );
-      });
-
-      setSonarNotice("Repository scan initiated...");
-      window.setTimeout(() => {
-        void loadSonarQubeData(projectKey);
-      }, 6000);
-    } finally {
-      setSonarScanning(false);
-    }
+    await startRepositoryScan(connectedRepository, projectKey);
   };
 
   const handleConnectRepository = (repository: Repository) => {
@@ -631,7 +706,7 @@ function App() {
         if (mounted) {
           setApiHealth(null);
           setSystemInfo(null);
-          setApiError("Unable to connect to NightWatch API");
+          setApiError("Unable to connect to NightForge API");
         }
       }
     };
@@ -651,13 +726,54 @@ function App() {
     void loadRepositories();
   }, [loadRepositories]);
 
-  // Fetch SonarQube status and analysis for the connected repository
+  // Fetch SonarQube status and analysis for the connected repository,
+  // and automatically start a SonarQube scan if it hasn't been analyzed yet.
   useEffect(() => {
+    let cancelled = false;
+    stopScanPolling();
+    setSonarScanning(false);
+
     const projectKey = connectedRepository
       ? deriveSonarProjectKey(connectedRepository)
       : undefined;
-    void loadSonarQubeData(projectKey).catch(() => {});
-  }, [connectedRepository, loadSonarQubeData]);
+
+    const run = async () => {
+      const outcome = await loadSonarQubeData(projectKey);
+      if (cancelled || !connectedRepository || !projectKey) return;
+
+      try {
+        const { scan } = await getSonarScanStatus(projectKey);
+        if (cancelled) return;
+        if (scan?.status === "running") {
+          setSonarError(null);
+          setSonarNotice(scan.message);
+          pollScanUntilDone(projectKey);
+          return;
+        }
+      } catch {
+        // Proceed with auto-scan check.
+      }
+
+      if (
+        (outcome === "not_found" || outcome === "not_analyzed") &&
+        !autoScanAttemptedRef.current.has(projectKey)
+      ) {
+        await startRepositoryScan(connectedRepository, projectKey);
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    connectedRepository,
+    loadSonarQubeData,
+    pollScanUntilDone,
+    startRepositoryScan,
+    stopScanPolling,
+  ]);
 
   // Phase 5: Omega orchestrator state
   const [omegaStatus, setOmegaStatus] =
@@ -712,9 +828,7 @@ function App() {
   };
 
   // UI filter for bug & debt queue
-  const [issueFilter, setIssueFilter] = useState<
-    "all" | "bugs" | "vulnerabilities" | "smells" | "approval"
-  >("all");
+  // (issue filters live on the dedicated Debt Queue page)
 
   const loadVerificationAndReport = useCallback(async () => {
     try {
@@ -768,10 +882,11 @@ function App() {
     try {
       const report = await generateMorningReport(projectKey);
       setMorningReport(report);
+      setIsMorningReportOpen(true);
       pushNotification(
         "success",
         "Morning report ready",
-        `Generated ${report.reportId} for ${report.projectKey}.`
+        `Generated ${report.reportId} (${report.fixedFixes?.length ?? 0} fix diff(s), QG: ${report.qualityGateStatus}).`
       );
     } catch (error) {
       const msg =
@@ -802,28 +917,60 @@ function App() {
     }
   };
 
-  const formattedToday = new Date()
-    .toLocaleDateString("en-GB", {
+  const solvedTotalCount = (priorityQueue?.queue ?? []).filter(
+    (item) => (issueStatusMap[item.key] ?? item.trackedStatus) === "approved"
+  ).length;
+  const unsolvedTotalCount = Math.max(
+    0,
+    (priorityQueue?.queue.length ?? sonarAnalysis?.totalIssues ?? 0) -
+      solvedTotalCount
+  );
+
+  const liveDebtTrendData = Array.from({ length: 7 }, (_, idx) => {
+    const date = new Date();
+    date.setDate(date.getDate() - (6 - idx));
+    const isoDay = date.toISOString().slice(0, 10);
+    const label = date.toLocaleDateString("en-GB", {
       day: "2-digit",
       month: "short",
-      year: "numeric",
-    })
-    .toUpperCase();
+    });
 
-  const filteredQueueIssues = (priorityQueue?.queue ?? []).filter((issue) => {
-    if (issueFilter === "bugs") return issue.type.toUpperCase() === "BUG";
-    if (issueFilter === "vulnerabilities") {
+    const fixedOnDay = tirionRuns.filter(
+      (r) =>
+        (r.completedAt ?? r.startedAt).slice(0, 10) === isoDay &&
+        (r.status === "awaiting_verification" || r.exitCode === 0)
+    ).length;
+
+    const wfOnDay = omegaWorkflows.filter(
+      (w) => w.createdAt.slice(0, 10) === isoDay
+    ).length;
+
+    const isToday = idx === 6;
+    return {
+      day: label,
+      unsolved: isToday ? unsolvedTotalCount : wfOnDay,
+      solved: isToday ? Math.max(solvedTotalCount, fixedOnDay) : fixedOnDay,
+    };
+  });
+
+  const awaitingApprovalQueueIssues = (priorityQueue?.queue ?? []).filter(
+    (issue) => {
+      const effectiveStatus = issueStatusMap[issue.key] ?? issue.trackedStatus;
+      if (effectiveStatus === "approved" || effectiveStatus === "skipped") {
+        return false;
+      }
+      const hasSuccessfulFix = tirionRuns.some(
+        (r) =>
+          r.issueKey === issue.key &&
+          (r.exitCode === 0 || r.status === "awaiting_verification")
+      );
       return (
-        issue.type.toUpperCase() === "VULNERABILITY" ||
-        issue.type.toUpperCase() === "SECURITY_HOTSPOT"
+        issue.requiresHumanApproval ||
+        effectiveStatus === "awaiting_approval" ||
+        hasSuccessfulFix
       );
     }
-    if (issueFilter === "smells") {
-      return issue.type.toUpperCase() === "CODE_SMELL";
-    }
-    if (issueFilter === "approval") return issue.requiresHumanApproval;
-    return true;
-  });
+  );
 
   const liveActivities = [
     ...tirionRuns.slice(0, 4).map((run) => ({
@@ -921,6 +1068,38 @@ function App() {
     void loadVerificationAndReport();
   }, [loadTirionInfo, loadOmegaInfo, loadVerificationAndReport]);
 
+  // Automatically pop open the Morning Report modal + notification in the morning (06:00-11:59)
+  // or whenever a new report with completed fixes arrives (once per reportId)
+  useEffect(() => {
+    if (!morningReport) return;
+    const seenKey = "nightwatch.lastShownReportId";
+    const lastSeen = (() => {
+      try {
+        return window.localStorage.getItem(seenKey);
+      } catch {
+        return null;
+      }
+    })();
+    if (lastSeen === morningReport.reportId) return;
+
+    const hour = new Date().getHours();
+    const isMorningHours = hour >= 6 && hour < 12;
+    const hasFixes = (morningReport.fixedFixes?.length ?? 0) > 0;
+    if (isMorningHours || hasFixes) {
+      setIsMorningReportOpen(true);
+      pushNotification(
+        "success",
+        isMorningHours ? "Good morning — Report ready" : "Overnight report ready",
+        `${morningReport.projectKey} · ${morningReport.fixedFixes?.length ?? 0} fix diff(s) ready to review.`
+      );
+      try {
+        window.localStorage.setItem(seenKey, morningReport.reportId);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [morningReport, pushNotification]);
+
   // Close the repository modal with Escape
   useEffect(() => {
     if (!isRepoModalOpen) return;
@@ -940,74 +1119,40 @@ function App() {
     if (window.matchMedia("(pointer: coarse)").matches) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
-    let mouseX = -200;
-    let mouseY = -200;
-    let ringX = -200;
-    let ringY = -200;
-    let frameId = 0;
+    const STAR_CHARS = ["✦", "✧", "★", "⋆"];
+    let lastSpawn = 0;
 
     const onMove = (event: MouseEvent) => {
-      mouseX = event.clientX;
-      mouseY = event.clientY;
-      if (cursorDotRef.current) {
-        cursorDotRef.current.style.transform = `translate3d(${mouseX}px, ${mouseY}px, 0) translate(-50%, -50%)`;
-        cursorDotRef.current.style.opacity = "1";
-      }
-      if (cursorGlowRef.current) {
-        cursorGlowRef.current.style.transform = `translate3d(${mouseX}px, ${mouseY}px, 0) translate(-50%, -50%)`;
-        cursorGlowRef.current.style.opacity = "1";
-      }
-      if (cursorRingRef.current) {
-        cursorRingRef.current.style.opacity = "1";
-      }
-    };
+      const now = performance.now();
+      if (now - lastSpawn < 36) return;
+      lastSpawn = now;
 
-    const onOver = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      const interactive = target?.closest(
-        "button, a, select, input, [role='button'], [role='tab']"
-      );
-      if (cursorRingRef.current) {
-        cursorRingRef.current.classList.toggle("active", Boolean(interactive));
-      }
-      if (cursorDotRef.current) {
-        cursorDotRef.current.classList.toggle("active", Boolean(interactive));
-      }
-    };
+      const star = document.createElement("span");
+      star.className = "nw-cursor-star";
+      star.textContent = STAR_CHARS[Math.floor(Math.random() * STAR_CHARS.length)];
+      const driftX = (Math.random() - 0.5) * 28;
+      const driftY = 12 + Math.random() * 24;
+      const size = 10 + Math.random() * 10;
+      star.style.left = `${event.clientX}px`;
+      star.style.top = `${event.clientY}px`;
+      star.style.fontSize = `${size}px`;
+      star.style.setProperty("--dx", `${driftX}px`);
+      star.style.setProperty("--dy", `${driftY}px`);
+      document.body.appendChild(star);
 
-    const onLeave = () => {
-      if (cursorRingRef.current) cursorRingRef.current.style.opacity = "0";
-      if (cursorDotRef.current) cursorDotRef.current.style.opacity = "0";
-      if (cursorGlowRef.current) cursorGlowRef.current.style.opacity = "0";
-    };
-
-    const animate = () => {
-      ringX += (mouseX - ringX) * 0.14;
-      ringY += (mouseY - ringY) * 0.14;
-      if (cursorRingRef.current) {
-        cursorRingRef.current.style.transform = `translate3d(${ringX}px, ${ringY}px, 0) translate(-50%, -50%) rotate(45deg)`;
-      }
-      frameId = window.requestAnimationFrame(animate);
+      window.setTimeout(() => {
+        star.remove();
+      }, 720);
     };
 
     window.addEventListener("mousemove", onMove, { passive: true });
-    window.addEventListener("mouseover", onOver, { passive: true });
-    document.addEventListener("mouseleave", onLeave);
-    frameId = window.requestAnimationFrame(animate);
-
     return () => {
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseover", onOver);
-      document.removeEventListener("mouseleave", onLeave);
-      window.cancelAnimationFrame(frameId);
     };
   }, []);
 
   return (
     <div className="app-shell" data-theme={resolvedTheme}>
-      <div ref={cursorGlowRef} className="cursor-glow" aria-hidden="true" />
-      <div ref={cursorRingRef} className="cursor-ring" aria-hidden="true" />
-      <div ref={cursorDotRef} className="cursor-dot" aria-hidden="true" />
 
       {showLanding ? (
         <LandingPage
@@ -1040,12 +1185,16 @@ function App() {
           title="Back to landing page"
           style={{ cursor: "pointer" }}
         >
-          <div className="brand-icon">
-            <Moon size={21} />
+          <div className="brand-icon" style={{ padding: 0, overflow: "hidden" }}>
+            <img
+              src={nightwatchLogo}
+              alt="NightForge"
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
           </div>
 
           <div>
-            <strong>nightwatch</strong>
+            <strong>nightforge</strong>
             <span>OVERNIGHT ENGINEERING</span>
           </div>
         </div>
@@ -1129,16 +1278,12 @@ function App() {
             }}
             style={{ cursor: "pointer" }}
           >
-            <div className="profile-avatar">
-              {localUser ? localUser.name.slice(0, 2).toUpperCase() : "NW"}
-            </div>
+            <div className="profile-avatar">NW</div>
 
             <div>
-              <strong>{localUser ? localUser.name : "NightWatch Admin"}</strong>
-              <span>{localUser ? localUser.email : "Developer"}</span>
+              <strong>NightForge</strong>
+              <span>Developer Profile</span>
             </div>
-
-            <Settings size={16} />
           </div>
 
         </div>
@@ -1160,11 +1305,20 @@ function App() {
               <span className="online-dot" />
 
               {apiHealth
-                ? "NIGHTWATCH API CONNECTED"
+                ? "NIGHTFORGE API CONNECTED"
                 : apiError ?? "CONNECTING..."}
             </div>
 
-            <button className="icon-button" aria-label="Search">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Search (Ctrl+K)"
+              title="Search issues, repositories, and pages (Ctrl+K)"
+              onClick={() => {
+                setGlobalSearchQuery("");
+                setIsSearchOpen(true);
+              }}
+            >
               <Search size={18} />
             </button>
 
@@ -1244,23 +1398,142 @@ function App() {
               </span>
             </button>
 
-            <div className="date-label">{formattedToday}</div>
+            <button
+              type="button"
+              className={`nw-companion-header-btn ${
+                isCompanionOpen ? "active" : ""
+              }`}
+              onClick={() => setIsCompanionOpen((prev) => !prev)}
+              aria-label="Toggle NightForge AI Companion"
+              aria-expanded={isCompanionOpen}
+            >
+              <Bot size={14} />
+              <span>{isCompanionOpen ? "Close AI" : "AI Companion"}</span>
+            </button>
 
           </div>
         </header>
 
-        {/* DASHBOARD OR SETTINGS */}
+        {/* DASHBOARD OR SETTINGS OR REPOSITORIES OR DEBT QUEUE */}
         {active === "Settings" ? (
           <div className="page-content">
             <SettingsPage
-              themePreference={themePreference}
-              resolvedTheme={resolvedTheme}
-              onChangeTheme={setThemePreference}
               systemInfo={systemInfo}
-              user={localUser}
-              onLogin={handleLocalLogin}
-              onLogout={handleLocalLogout}
+              connectedRepository={connectedRepository}
+              repoHistory={repoHistory}
+              tirionRuns={tirionRuns}
+              omegaWorkflows={omegaWorkflows}
+              approvedCount={
+                Object.values(issueStatusMap).filter((s) => s === "approved")
+                  .length
+              }
               onBack={() => setActive("Overview")}
+            />
+          </div>
+        ) : active === "Repositories" ? (
+          <div className="page-content">
+            <RepositoriesPage
+              connectedRepository={connectedRepository}
+              repoHistory={
+                repoHistory.length > 0
+                  ? repoHistory
+                  : connectedRepository
+                  ? [connectedRepository]
+                  : []
+              }
+              onConnectClick={openRepoModal}
+              onSelectRepository={(repo) => {
+                handleConnectRepository(repo);
+                setRepoHistory((prev) => {
+                  const next = [
+                    repo,
+                    ...prev.filter((item) => item.id !== repo.id),
+                  ].slice(0, 20);
+                  try {
+                    window.localStorage.setItem(
+                      "nightwatch.repoHistory",
+                      JSON.stringify(next)
+                    );
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  return next;
+                });
+              }}
+              onRemoveFromHistory={handleRemoveFromHistory}
+              onBack={() => setActive("Overview")}
+              latestVerification={latestVerification}
+              morningReport={morningReport}
+              verifying={verifying}
+              generatingReport={generatingReport}
+              onRunVerification={() => void handleRunVerification()}
+              onGenerateReport={() => void handleGenerateMorningReport()}
+              onCopyReport={() => {
+                if (!morningReport) return;
+                void navigator.clipboard.writeText(morningReport.markdown);
+                pushNotification(
+                  "success",
+                  "Report copied",
+                  "Morning report Markdown copied to clipboard."
+                );
+              }}
+              onDownloadReport={() => {
+                if (!morningReport) return;
+                const blob = new Blob([morningReport.markdown], {
+                  type: "text/markdown;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `${morningReport.reportId}.md`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              issueStatuses={issueStatusMap}
+              updatingIssueKey={updatingIssueKey}
+              onReviewFix={(issueKey, decision) => {
+                void handleIssueStatusChange(issueKey, decision).then((ok) => {
+                  if (!ok) return;
+                  pushNotification(
+                    "success",
+                    decision === "approved" ? "Fix approved" : "Fix rejected",
+                    `Issue ${issueKey} marked as ${decision}.`
+                  );
+                });
+              }}
+            />
+          </div>
+        ) : active === "Debt Queue" ? (
+          <div className="page-content">
+            <DebtQueuePage
+              connectedRepository={connectedRepository}
+              fixedFixes={morningReport?.fixedFixes ?? []}
+              priorityQueue={priorityQueue}
+              sonarAnalysis={sonarAnalysis}
+              sonarError={sonarError}
+              tirionStatus={tirionStatus}
+              tirionRuns={tirionRuns}
+              tirionMessage={tirionMessage}
+              tirionError={tirionError}
+              fixingIssueKey={fixingIssueKey}
+              updatingIssueKey={updatingIssueKey}
+              onBack={() => setActive("Overview")}
+              onIssueStatusChange={(issueKey, newStatus) => {
+                void handleIssueStatusChange(issueKey, newStatus).then((ok) => {
+                  if (!ok) return;
+                  if (newStatus === "approved" || newStatus === "skipped") {
+                    pushNotification(
+                      "success",
+                      newStatus === "approved"
+                        ? "Issue approved"
+                        : "Issue rejected",
+                      `Issue ${issueKey} marked as ${newStatus}.`
+                    );
+                  }
+                });
+              }}
+              onRunTirionFix={(issueKey) => void handleRunTirionFix(issueKey)}
+              formatIssueType={formatIssueType}
             />
           </div>
         ) : (
@@ -1280,7 +1553,7 @@ function App() {
               </div>
 
               <h1>
-                NightWatch Control Center
+                NightForge Control Center
               </h1>
 
               <p>
@@ -1290,15 +1563,6 @@ function App() {
             </div>
 
             <div className="welcome-right">
-              <div className="nightwatch-orb-scene" aria-hidden="true">
-                <div className="orb-ring orb-ring-1" />
-                <div className="orb-ring orb-ring-2" />
-                <div className="orb-ring orb-ring-3" />
-                <div className="orb-core">
-                  <ShieldCheck size={20} />
-                </div>
-              </div>
-
               <button
                 type="button"
                 className="primary-button"
@@ -1310,62 +1574,6 @@ function App() {
             </div>
 
           </motion.div>
-
-          {/* LIVE AUTONOMOUS PIPELINE STRIP */}
-          <div className="pipeline-strip" aria-label="Autonomous maintenance pipeline">
-            <div className={`pipeline-step ${connectedRepository || repositoryData ? "ok" : "idle"}`}>
-              <span className="pipeline-dot" />
-              <strong>1. GitHub</strong>
-              <span>{connectedRepository ? connectedRepository.name : "Select repo"}</span>
-            </div>
-            <div className={`pipeline-step ${sonarAnalysis?.analyzed ? (sonarAnalysis.qualityGate.status === "OK" ? "ok" : "warn") : "idle"}`}>
-              <span className="pipeline-dot" />
-              <strong>2. SonarQube</strong>
-              <span>
-                {sonarAnalysis?.analyzed
-                  ? `QG: ${sonarAnalysis.qualityGate.status}`
-                  : "Awaiting scan"}
-              </span>
-            </div>
-            <div className={`pipeline-step ${priorityQueue?.analyzed ? "ok" : "idle"}`}>
-              <span className="pipeline-dot" />
-              <strong>3. Prioritize</strong>
-              <span>
-                {priorityQueue?.analyzed
-                  ? `${priorityQueue.summary.total} ranked`
-                  : "Pending"}
-              </span>
-            </div>
-            <div className={`pipeline-step ${tirionStatus?.installed ? "ok" : "idle"}`}>
-              <span className="pipeline-dot" />
-              <strong>4. Tirion</strong>
-              <span>
-                {tirionStatus?.installed
-                  ? `${tirionRuns.length} run${tirionRuns.length === 1 ? "" : "s"}`
-                  : "Offline"}
-              </span>
-            </div>
-            <div className={`pipeline-step ${omegaStatus?.available ? "ok" : "idle"}`}>
-              <span className="pipeline-dot" />
-              <strong>5. Omega</strong>
-              <span>
-                {omegaStatus?.available
-                  ? `${omegaWorkflows.length} workflow${omegaWorkflows.length === 1 ? "" : "s"}`
-                  : "Offline"}
-              </span>
-            </div>
-            <div className={`pipeline-step ${latestVerification ? (latestVerification.passed ? "ok" : "warn") : "idle"}`}>
-              <span className="pipeline-dot" />
-              <strong>6. Verify</strong>
-              <span>
-                {latestVerification
-                  ? latestVerification.passed
-                    ? "PASSED"
-                    : "NEEDS FIX"
-                  : "Not run"}
-              </span>
-            </div>
-          </div>
 
           {/* SECTION HEADING */}
           <div className="section-heading">
@@ -1725,9 +1933,17 @@ function App() {
 
             {sonarNotice && (
               <div className="repository-state empty" role="status">
-                <CheckCircle2 size={18} />
+                {sonarScanning ? (
+                  <RefreshCw size={18} className="spin" />
+                ) : (
+                  <CheckCircle2 size={18} />
+                )}
                 <div>
-                  <strong>SonarQube project ready</strong>
+                  <strong>
+                    {sonarScanning
+                      ? "Automatic SonarQube analysis running"
+                      : "SonarQube project ready"}
+                  </strong>
                   <p>{sonarNotice}</p>
                 </div>
               </div>
@@ -1796,7 +2012,7 @@ function App() {
                 <div>
                   <strong>No code scan has run on this repository yet</strong>
                   <p>
-                    {sonarAnalysis.message} NightWatch intentionally does not
+                    {sonarAnalysis.message} NightForge intentionally does not
                     show <code>0 bugs</code> until SonarQube actually scans the
                     source code.
                   </p>
@@ -1887,9 +2103,15 @@ function App() {
                   <p>Outstanding issues across your repositories</p>
                 </div>
 
-                <div className="chart-legend">
-                  <span />
-                  Open issues
+                <div className="chart-legend" style={{ display: "flex", gap: 14, alignItems: "center" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <i style={{ width: 8, height: 8, borderRadius: "50%", background: "#facc15", display: "inline-block" }} />
+                    Unsolved ({unsolvedTotalCount})
+                  </span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <i style={{ width: 8, height: 8, borderRadius: "50%", background: "#22c55e", display: "inline-block" }} />
+                    Solved ({solvedTotalCount})
+                  </span>
                 </div>
 
               </div>
@@ -1899,7 +2121,7 @@ function App() {
                 <ResponsiveContainer width="100%" height="100%">
 
                   <AreaChart
-                    data={chartData}
+                    data={liveDebtTrendData}
                     margin={{
                       top: 12,
                       right: 8,
@@ -1910,60 +2132,71 @@ function App() {
 
                     <defs>
                       <linearGradient
-                        id="debtGradient"
+                        id="unsolvedGradient"
                         x1="0"
                         y1="0"
                         x2="0"
                         y2="1"
                       >
-                        <stop
-                          offset="0%"
-                          stopColor="#10b981"
-                          stopOpacity={0.28}
-                        />
-
-                        <stop
-                          offset="95%"
-                          stopColor="#10b981"
-                          stopOpacity={0}
-                        />
+                        <stop offset="0%" stopColor="#facc15" stopOpacity={0.3} />
+                        <stop offset="95%" stopColor="#facc15" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient
+                        id="solvedGradient"
+                        x1="0"
+                        y1="0"
+                        x2="0"
+                        y2="1"
+                      >
+                        <stop offset="0%" stopColor="#22c55e" stopOpacity={0.32} />
+                        <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
                       </linearGradient>
                     </defs>
 
                     <CartesianGrid
-                      stroke="#202b3c"
+                      stroke="#2a2618"
                       strokeDasharray="3 5"
                       vertical={false}
                     />
 
                     <XAxis
                       dataKey="day"
-                      tick={{ fill: "#8290a5", fontSize: 12 }}
+                      tick={{ fill: "#a1a6b3", fontSize: 12 }}
                       axisLine={false}
                       tickLine={false}
                     />
 
                     <YAxis
-                      tick={{ fill: "#8290a5", fontSize: 12 }}
+                      tick={{ fill: "#a1a6b3", fontSize: 12 }}
                       axisLine={false}
                       tickLine={false}
+                      allowDecimals={false}
                     />
 
                     <Tooltip
                       contentStyle={{
-                        background: "#111c2c",
-                        border: "1px solid #2b3b50",
+                        background: "#14130f",
+                        border: "1.5px solid #facc15",
                         borderRadius: 10,
-                        color: "#fff",
+                        color: "#f8fafc",
                       }}
                     />
 
                     <Area
                       type="monotone"
-                      dataKey="issues"
-                      stroke="#10b981"
+                      dataKey="unsolved"
+                      name="Unsolved issues"
+                      stroke="#facc15"
                       strokeWidth={2.5}
-                      fill="url(#debtGradient)"
+                      fill="url(#unsolvedGradient)"
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="solved"
+                      name="Solved / Approved"
+                      stroke="#22c55e"
+                      strokeWidth={2.5}
+                      fill="url(#solvedGradient)"
                     />
 
                   </AreaChart>
@@ -2149,88 +2382,39 @@ function App() {
           {/* DEBT QUEUE AND ACTIVITY */}
           <div className="bottom-grid">
 
-            {/* PRIORITY DEBT QUEUE — PHASE 3 PRIORITIZED QUEUE */}
+            {/* PRIORITY DEBT QUEUE — OVERVIEW: HUMAN APPROVAL ONLY */}
             <section id="debt-queue" className="panel debt-panel">
 
               <div className="panel-heading">
 
                 <div>
-                  <h3>Priority debt queue</h3>
+                  <h3>Awaiting human approval</h3>
                   <p>
                     {priorityQueue && priorityQueue.analyzed
-                      ? `Ranked by severity, type, and quick-win effort (${priorityQueue.summary.total} total)`
+                      ? `Issues waiting for your approval (${awaitingApprovalQueueIssues.length} waiting · ${priorityQueue.summary.total} total in queue)`
                       : sonarAnalysis && !sonarAnalysis.analyzed
                       ? "Awaiting first SonarQube code scan"
-                      : "Issues recommended for the next run"}
+                      : "Only issues awaiting human approval appear here"}
                   </p>
                 </div>
 
-                <span className="live-label">
-                  <span />
-                  {priorityQueue && priorityQueue.analyzed
-                    ? "PRIORITY ENGINE LIVE"
-                    : "AWAITING SCAN"}
-                </span>
+                <div className="repositories-header-actions">
+                  <span className="live-label">
+                    <span />
+                    {priorityQueue && priorityQueue.analyzed
+                      ? "APPROVAL GATE LIVE"
+                      : "AWAITING SCAN"}
+                  </span>
+                  <button
+                    type="button"
+                    className="refresh-repositories-button"
+                    onClick={() => setActive("Debt Queue")}
+                  >
+                    Open Debt Queue →
+                  </button>
+                </div>
 
               </div>
-
-              {priorityQueue &&
-                priorityQueue.analyzed &&
-                priorityQueue.summary.total > 0 && (
-                  <div className="priority-summary-row">
-                    <span>
-                      <strong>{priorityQueue.summary.p0 + priorityQueue.summary.p1}</strong>{" "}
-                      P0/P1 High
-                    </span>
-                    <span>
-                      <strong>{priorityQueue.summary.p2}</strong> P2 Medium
-                    </span>
-                    <span>
-                      <strong>{priorityQueue.summary.riskyCount}</strong>{" "}
-                      Human Approval
-                    </span>
-                    <span>
-                      <strong>{priorityQueue.summary.autoFixEligibleCount}</strong>{" "}
-                      Agent Eligible
-                    </span>
-                  </div>
-                )}
-
-              {priorityQueue &&
-                priorityQueue.analyzed &&
-                priorityQueue.summary.total > 0 && (
-                  <div className="queue-filter-bar" role="tablist">
-                    {[
-                      { id: "all", label: "All" },
-                      { id: "bugs", label: "Bugs" },
-                      { id: "vulnerabilities", label: "Security" },
-                      { id: "smells", label: "Code Smells" },
-                      { id: "approval", label: "Needs Approval" },
-                    ].map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={issueFilter === tab.id}
-                        className={`queue-filter-pill ${
-                          issueFilter === tab.id ? "active" : ""
-                        }`}
-                        onClick={() =>
-                          setIssueFilter(
-                            tab.id as
-                              | "all"
-                              | "bugs"
-                              | "vulnerabilities"
-                              | "smells"
-                              | "approval"
-                          )
-                        }
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
 
               {tirionMessage && (
                 <div
@@ -2279,118 +2463,134 @@ function App() {
                         </p>
                       </div>
                     </div>
-                  ) : filteredQueueIssues.length === 0 ? (
+                  ) : awaitingApprovalQueueIssues.length === 0 ? (
                     <div className="repository-state empty">
-                      <Search size={18} />
+                      <CheckCircle2 size={18} />
                       <div>
-                        <strong>No issues match this filter</strong>
+                        <strong>No issues waiting for human approval</strong>
                         <p>
-                          Switch back to <strong>All</strong> to view every
-                          prioritized SonarQube finding.
+                          Unsolved issues ({priorityQueue.summary.total}) are on
+                          the Debt Queue page with Fix with Tirion.
                         </p>
                       </div>
+                      <button
+                        type="button"
+                        className="retry-button connect-empty-button"
+                        onClick={() => setActive("Debt Queue")}
+                      >
+                        Open Debt Queue →
+                      </button>
                     </div>
                   ) : (
-                    filteredQueueIssues.slice(0, 10).map((issue) => (
-                      <div className="issue-row priority-issue-row" key={issue.key}>
-                        <span
-                          className={`priority-pill ${issue.priorityLevel.toLowerCase()}`}
-                          title={issue.rationale}
+                    awaitingApprovalQueueIssues.map((issue) => {
+                      const hasSuccessfulFix = tirionRuns.some(
+                        (r) =>
+                          r.issueKey === issue.key &&
+                          (r.exitCode === 0 ||
+                            r.status === "awaiting_verification")
+                      );
+                      const githubFileUrl = connectedRepository
+                        ? `${connectedRepository.url}/blob/${connectedRepository.defaultBranch}/${issue.file}${
+                            issue.line ? `#L${issue.line}` : ""
+                          }`
+                        : null;
+                      return (
+                        <div
+                          className="issue-row priority-issue-row"
+                          key={issue.key}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 14,
+                            flexWrap: "wrap",
+                          }}
                         >
-                          {issue.priorityLevel} · {issue.priorityScore}
-                        </span>
-
-                        <div className="issue-info">
-                          <strong>{issue.message}</strong>
-                          <span>
-                            {issue.file}
-                            {issue.line ? `:${issue.line}` : ""} ·{" "}
-                            {formatIssueType(issue.type)} ·{" "}
-                            {issue.effort ?? issue.debt ?? "—"}
+                          <span
+                            className={`priority-pill ${issue.priorityLevel.toLowerCase()}`}
+                            title={issue.rationale}
+                          >
+                            {issue.priorityLevel} · {issue.priorityScore}
                           </span>
-                          <div className="issue-badges-row">
-                            <span
-                              className={`approval-pill ${
-                                issue.requiresHumanApproval
-                                  ? "risky"
-                                  : "safe"
-                              }`}
-                              title={
-                                issue.riskReasons.length > 0
-                                  ? issue.riskReasons.join(" | ")
-                                  : "No sensitive security, auth, or migration keywords detected."
-                              }
-                            >
-                              {issue.requiresHumanApproval
-                                ? "Human Approval Required"
-                                : "Auto-Fix Eligible"}
+
+                          <div className="issue-info">
+                            <strong>{issue.message}</strong>
+                            <span>
+                              {issue.file}
+                              {issue.line ? `:${issue.line}` : ""} ·{" "}
+                              {formatIssueType(issue.type)} ·{" "}
+                              {issue.effort ?? issue.debt ?? "—"}
                             </span>
-                            <span className="issue-rationale">
-                              {issue.rationale}
-                            </span>
+                            <div className="issue-badges-row">
+                              <span
+                                className="approval-pill risky"
+                                title={
+                                  issue.riskReasons.length > 0
+                                    ? issue.riskReasons.join(" | ")
+                                    : hasSuccessfulFix
+                                    ? "Tirion generated a fix on an isolated branch."
+                                    : "Marked awaiting human approval."
+                                }
+                              >
+                                {hasSuccessfulFix
+                                  ? "Fix Ready · Needs Approval"
+                                  : "Human Approval Required"}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="issue-actions-col">
+                            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                              {githubFileUrl && (
+                                <a
+                                  href={githubFileUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="refresh-repositories-button"
+                                  style={{ textDecoration: "none" }}
+                                >
+                                  GitHub View ↗
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                className="fix-tirion-button"
+                                disabled={updatingIssueKey === issue.key}
+                                onClick={() => {
+                                  void handleIssueStatusChange(
+                                    issue.key,
+                                    "approved"
+                                  );
+                                }}
+                              >
+                                ✓ Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="retry-button"
+                                style={{ marginLeft: 0 }}
+                                disabled={updatingIssueKey === issue.key}
+                                onClick={() => {
+                                  void handleIssueStatusChange(
+                                    issue.key,
+                                    "skipped"
+                                  ).then((ok) => {
+                                    if (!ok) return;
+                                    pushNotification(
+                                      "success",
+                                      "Issue rejected",
+                                      `Issue ${issue.key} marked as skipped.`
+                                    );
+                                  });
+                                }}
+                              >
+                                Reject
+                              </button>
+                            </div>
                           </div>
                         </div>
-
-                        <div className="issue-actions-col">
-                          <select
-                            aria-label={`Status for ${issue.file}`}
-                            className="issue-status-select"
-                            value={issue.trackedStatus}
-                            disabled={updatingIssueKey === issue.key}
-                            onChange={(event) =>
-                              void handleIssueStatusChange(
-                                issue.key,
-                                event.target.value as TrackedIssueStatus
-                              )
-                            }
-                          >
-                            <option value="pending">Pending</option>
-                            <option value="awaiting_approval">
-                              Awaiting approval
-                            </option>
-                            <option value="approved">Approved</option>
-                            <option value="in_progress">In progress</option>
-                            <option value="skipped">Skipped</option>
-                            <option value="failed">Failed</option>
-                          </select>
-
-                          <button
-                            type="button"
-                            className="fix-tirion-button"
-                            disabled={
-                              !tirionStatus?.installed ||
-                              fixingIssueKey !== null ||
-                              (issue.requiresHumanApproval &&
-                                issue.trackedStatus !== "approved") ||
-                              tirionRuns.filter(
-                                (r) =>
-                                  r.issueKey === issue.key &&
-                                  r.projectKey === priorityQueue.projectKey
-                              ).length >= (tirionStatus?.maxAttemptsPerIssue ?? 2)
-                            }
-                            onClick={() => void handleRunTirionFix(issue.key)}
-                            title={
-                              !tirionStatus?.installed
-                                ? "Tirion CLI is not available"
-                                : issue.requiresHumanApproval &&
-                                  issue.trackedStatus !== "approved"
-                                ? "Approve this risky issue first"
-                                : "Run Tirion on an isolated git branch"
-                            }
-                          >
-                            {fixingIssueKey === issue.key
-                              ? "Fixing..."
-                              : `Fix with Tirion (${
-                                  tirionRuns.filter(
-                                    (r) =>
-                                      r.issueKey === issue.key &&
-                                      r.projectKey === priorityQueue.projectKey
-                                  ).length
-                                }/${tirionStatus?.maxAttemptsPerIssue ?? 2})`}
-                          </button>
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )
                 ) : sonarError ? (
                   <div className="repository-state error" role="alert">
@@ -2401,28 +2601,16 @@ function App() {
                     </div>
                   </div>
                 ) : (
-                  issues.map((issue) => (
-                    <div className="issue-row" key={issue.title}>
-                      <div
-                        className={`severity-dot ${issue.severity.toLowerCase()}`}
-                      />
-
-                      <div className="issue-info">
-                        <strong>{issue.title}</strong>
-                        <span>{issue.file}</span>
-                      </div>
-
-                      <span className="issue-type">{issue.type}</span>
-
-                      <span
-                        className={`severity-label ${issue.severity.toLowerCase()}`}
-                      >
-                        {issue.severity}
-                      </span>
-
-                      <span className="estimate">{issue.points}</span>
+                  <div className="repository-state empty" role="status">
+                    <GitBranch size={18} />
+                    <div>
+                      <strong>Connect a repository to start</strong>
+                      <p>
+                        Issues requiring human approval will appear here after
+                        scanning with SonarQube.
+                      </p>
                     </div>
-                  ))
+                  </div>
                 )}
 
               </div>
@@ -2460,11 +2648,22 @@ function App() {
 
               <div className="activity-list">
 
-                {(liveActivities.length > 0 ? liveActivities : activities).map(
-                  (event) => (
+                {liveActivities.length === 0 ? (
+                  <div className="repository-state empty" role="status">
+                    <Activity size={18} />
+                    <div>
+                      <strong>No live activity recorded yet</strong>
+                      <p>
+                        Run a SonarQube scan, Tirion fix, Omega workflow, or
+                        generate a Morning Report to see real events here.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  liveActivities.map((event) => (
                     <div
                       className="activity-row"
-                      key={"id" in event ? String(event.id) : event.title}
+                      key={String(event.id)}
                     >
 
                       <div className="activity-icon">
@@ -2477,7 +2676,7 @@ function App() {
                       </div>
 
                     </div>
-                  )
+                  ))
                 )}
 
               </div>
@@ -2611,22 +2810,83 @@ function App() {
               </div>
 
               <div className="verification-card">
-                <div className="verification-card-top">
-                  <strong>Morning Engineering Report</strong>
-                  <span className="quality-gate-pill pending">
-                    {morningReport ? morningReport.reportId : "NONE YET"}
-                  </span>
+                <div className="verification-card-top" style={{ flexWrap: "wrap", gap: 10 }}>
+                  <div>
+                    <strong>Morning Engineering Report</strong>
+                    {morningReport && (
+                      <span style={{ display: "block", fontSize: 11, color: "#a1a6b3", marginTop: 2 }}>
+                        {morningReport.projectKey} · {new Date(morningReport.generatedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="repositories-header-actions">
+                    <span className="quality-gate-pill pending">
+                      {morningReport ? morningReport.reportId : "NONE YET"}
+                    </span>
+                    {morningReport && (
+                      <>
+                        <button
+                          type="button"
+                          className="fix-tirion-button"
+                          onClick={() => setIsMorningReportOpen(true)}
+                        >
+                          Open Report Popup
+                        </button>
+                        <button
+                          type="button"
+                          className="refresh-repositories-button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(morningReport.markdown);
+                            pushNotification(
+                              "success",
+                              "Report copied",
+                              "Morning report Markdown copied to clipboard."
+                            );
+                          }}
+                        >
+                          Copy
+                        </button>
+                        <button
+                          type="button"
+                          className="refresh-repositories-button"
+                          onClick={() => {
+                            const blob = new Blob([morningReport.markdown], {
+                              type: "text/markdown;charset=utf-8",
+                            });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `${morningReport.reportId}.md`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                        >
+                          Download .md
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {morningReport ? (
-                  <pre className="report-preview">
-                    {morningReport.markdown}
-                  </pre>
+                  <>
+                    <div className="priority-summary-row" style={{ marginBottom: 10 }}>
+                      <span><strong>{morningReport.qualityGateStatus}</strong> Quality Gate</span>
+                      <span><strong>{morningReport.totalIssues ?? "—"}</strong> Issues</span>
+                      <span><strong>{morningReport.bugs ?? "—"}</strong> Bugs</span>
+                      <span><strong>{morningReport.tirionRunsTotal}</strong> Tirion Runs</span>
+                      <span><strong>{morningReport.fixedFixes?.length ?? 0}</strong> Fix Diffs</span>
+                    </div>
+                    <pre className="report-preview">
+                      {morningReport.markdown}
+                    </pre>
+                  </>
                 ) : (
                   <p className="verification-empty">
                     Click <strong>Generate morning report</strong> to compile
                     real SonarQube, Tirion, Omega, and verification logs into
-                    Markdown.
+                    Markdown (make sure <code>apps/api</code> is running on{" "}
+                    <code>http://localhost:3000</code>).
                   </p>
                 )}
               </div>
@@ -2638,7 +2898,7 @@ function App() {
 
             <span>
               <Moon size={13} />
-              NIGHTWATCH
+              NIGHTFORGE
               <span className="footer-separator">·</span>
               BUILT FOR THE HOURS THAT BUILD BETTER SOFTWARE
             </span>
@@ -2671,7 +2931,7 @@ function App() {
               <div>
                 <h3 id="connect-repo-title">Connect a GitHub repository</h3>
                 <p>
-                  Choose the repository NightWatch should analyze.
+                  Choose the repository NightForge should analyze.
                 </p>
               </div>
 
@@ -2840,7 +3100,7 @@ function App() {
                       <div>
                         <strong>Loading repositories from GitHub...</strong>
                         <p>
-                          Fetching your repositories from the NightWatch API.
+                          Fetching your repositories from the NightForge API.
                         </p>
                       </div>
                     </div>
@@ -2992,6 +3252,217 @@ function App() {
           </button>
         </div>
       )}
+
+      {/* MORNING REPORT POPUP MODAL (same clean format as Search) */}
+      <MorningReportModal
+        report={morningReport}
+        isOpen={isMorningReportOpen}
+        onClose={() => setIsMorningReportOpen(false)}
+        onCopy={() => {
+          if (!morningReport) return;
+          void navigator.clipboard.writeText(morningReport.markdown);
+          pushNotification(
+            "success",
+            "Report copied",
+            "Morning report Markdown copied to clipboard."
+          );
+        }}
+        onDownload={() => {
+          if (!morningReport) return;
+          const blob = new Blob([morningReport.markdown], {
+            type: "text/markdown;charset=utf-8",
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${morningReport.reportId}.md`;
+          a.click();
+          URL.revokeObjectURL(url);
+        }}
+      />
+
+      {/* GLOBAL COMMAND SEARCH MODAL */}
+      {isSearchOpen && (
+        <div
+          className="nw-search-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search NightForge"
+          onClick={() => setIsSearchOpen(false)}
+        >
+          <div
+            className="nw-search-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="nw-search-input-row">
+              <Search size={16} />
+              <input
+                type="text"
+                autoFocus
+                placeholder="Search issues, files, repositories, or pages..."
+                value={globalSearchQuery}
+                onChange={(e) => setGlobalSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setIsSearchOpen(false);
+                }}
+              />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close search"
+                onClick={() => setIsSearchOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="nw-search-results">
+              {(() => {
+                const q = globalSearchQuery.trim().toLowerCase();
+                const matchedPages = [
+                  "Overview",
+                  "Repositories",
+                  "Debt Queue",
+                  "AI Agents",
+                  "Activity Logs",
+                  "Settings",
+                ].filter((p) => !q || p.toLowerCase().includes(q));
+
+                const matchedIssues = (priorityQueue?.queue ?? [])
+                  .filter(
+                    (i) =>
+                      !q ||
+                      i.message.toLowerCase().includes(q) ||
+                      i.file.toLowerCase().includes(q) ||
+                      i.rule.toLowerCase().includes(q) ||
+                      i.type.toLowerCase().includes(q)
+                  )
+                  .slice(0, 6);
+
+                const allRepos = [
+                  ...(connectedRepository ? [connectedRepository] : []),
+                  ...repoHistory.filter(
+                    (r) => r.id !== connectedRepository?.id
+                  ),
+                ];
+                const matchedRepos = allRepos
+                  .filter(
+                    (r) =>
+                      !q ||
+                      r.fullName.toLowerCase().includes(q) ||
+                      (r.language ?? "").toLowerCase().includes(q)
+                  )
+                  .slice(0, 5);
+
+                const hasAny =
+                  matchedPages.length > 0 ||
+                  matchedIssues.length > 0 ||
+                  matchedRepos.length > 0;
+
+                if (!hasAny) {
+                  return (
+                    <div className="nw-search-empty">
+                      No matching pages, repositories, or issues for &ldquo;
+                      {globalSearchQuery}&rdquo;.
+                    </div>
+                  );
+                }
+
+                return (
+                  <>
+                    {matchedPages.length > 0 && (
+                      <div className="nw-search-group">
+                        <span className="nw-search-group-label">Pages</span>
+                        {matchedPages.map((page) => (
+                          <button
+                            key={page}
+                            type="button"
+                            className="nw-search-item"
+                            onClick={() => {
+                              setIsSearchOpen(false);
+                              if (page === "AI Agents" || page === "Activity Logs") {
+                                scrollToSection(page);
+                              } else {
+                                setActive(page);
+                              }
+                            }}
+                          >
+                            <strong>{page}</strong>
+                            <span>Navigate →</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {matchedRepos.length > 0 && (
+                      <div className="nw-search-group">
+                        <span className="nw-search-group-label">
+                          Repositories
+                        </span>
+                        {matchedRepos.map((repo) => (
+                          <button
+                            key={repo.id}
+                            type="button"
+                            className="nw-search-item"
+                            onClick={() => {
+                              handleConnectRepository(repo);
+                              setIsSearchOpen(false);
+                            }}
+                          >
+                            <strong>{repo.fullName}</strong>
+                            <span>{repo.language ?? "Multi-language"}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {matchedIssues.length > 0 && (
+                      <div className="nw-search-group">
+                        <span className="nw-search-group-label">
+                          Live SonarQube Issues ({matchedIssues.length})
+                        </span>
+                        {matchedIssues.map((issue) => (
+                          <button
+                            key={issue.key}
+                            type="button"
+                            className="nw-search-item"
+                            onClick={() => {
+                              setActive("Debt Queue");
+                              setIsSearchOpen(false);
+                            }}
+                          >
+                            <strong>
+                              {issue.file}
+                              {issue.line ? `:${issue.line}` : ""}
+                            </strong>
+                            <span>
+                              {issue.priorityLevel} · {issue.message.slice(0, 48)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VERTICAL YELLOW LASER ROUTE TRANSITION + AI COMPANION */}
+      <RouteTransitionBar routeKey={active} label={active} />
+      <AICompanion
+        isOpen={isCompanionOpen}
+        onClose={() => setIsCompanionOpen(false)}
+        connectedRepository={connectedRepository}
+        sonarAnalysis={sonarAnalysis}
+        priorityQueue={priorityQueue}
+        tirionRuns={tirionRuns}
+        omegaWorkflows={omegaWorkflows}
+        latestVerification={latestVerification}
+        morningReport={morningReport}
+      />
 
       {/* END APP SHELL CONTENT */}
         </>

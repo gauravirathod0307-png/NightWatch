@@ -1,4 +1,11 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { SonarQubeIssue } from "./sonarqube.js";
+
+const currentDirectory = dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = resolve(currentDirectory, "../../../..");
+const STATUS_STORE_FILE = resolve(PROJECT_ROOT, "runs", "issue-statuses.json");
 
 export type PriorityLevel = "P0" | "P1" | "P2" | "P3";
 
@@ -38,8 +45,38 @@ export interface PriorityQueueSummary {
   totalEffortMinutes: number;
 }
 
-// In-memory status store until PostgreSQL + Prisma (Phase 6)
-const issueStatusStore = new Map<string, TrackedIssueStatus>();
+// Persistent JSON status store until PostgreSQL + Prisma is connected
+function loadIssueStatusStore(): Map<string, TrackedIssueStatus> {
+  const map = new Map<string, TrackedIssueStatus>();
+  try {
+    if (!existsSync(STATUS_STORE_FILE)) return map;
+    const raw = readFileSync(STATUS_STORE_FILE, "utf8");
+    const parsed = JSON.parse(raw) as Record<string, TrackedIssueStatus>;
+    if (parsed && typeof parsed === "object") {
+      for (const [key, value] of Object.entries(parsed)) {
+        map.set(key, value);
+      }
+    }
+  } catch {
+    // Ignore malformed file and start fresh
+  }
+  return map;
+}
+
+function saveIssueStatusStore(map: Map<string, TrackedIssueStatus>): void {
+  try {
+    mkdirSync(dirname(STATUS_STORE_FILE), { recursive: true });
+    const obj: Record<string, TrackedIssueStatus> = {};
+    for (const [key, value] of map.entries()) {
+      obj[key] = value;
+    }
+    writeFileSync(STATUS_STORE_FILE, JSON.stringify(obj, null, 2), "utf8");
+  } catch {
+    // Do not crash status update if disk write fails
+  }
+}
+
+const issueStatusStore = loadIssueStatusStore();
 
 const SEVERITY_SCORES: Record<string, number> = {
   BLOCKER: 50,
@@ -244,5 +281,6 @@ export function setTrackedIssueStatus(
   }
 
   issueStatusStore.set(issueKey.trim(), normalized);
+  saveIssueStatusStore(issueStatusStore);
   return normalized;
 }

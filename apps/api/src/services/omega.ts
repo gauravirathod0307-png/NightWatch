@@ -79,7 +79,17 @@ export interface OmegaStatus {
   message: string;
 }
 
-function getPackageVersion(pkgName: string): string | null {
+async function getPackageVersion(pkgName: string): Promise<string | null> {
+  // Read package.json directly from workspace node_modules so packages with
+  // strict "exports" maps (which block require("<pkg>/package.json")) still resolve.
+  const directPath = resolve(PROJECT_ROOT, "node_modules", pkgName, "package.json");
+  try {
+    const raw = await readFile(directPath, "utf8");
+    const pkg = JSON.parse(raw) as { version?: string };
+    if (pkg.version) return pkg.version;
+  } catch {
+    // Fall back to Node resolution below.
+  }
   try {
     const pkg = require(`${pkgName}/package.json`) as { version?: string };
     return pkg.version ?? null;
@@ -120,10 +130,12 @@ async function upsertWorkflow(workflow: OmegaWorkflow): Promise<void> {
 }
 
 export async function getOmegaStatus(): Promise<OmegaStatus> {
-  const coreVersion = getPackageVersion("@future-agi/omega-core");
-  const memoryVersion = getPackageVersion("@future-agi/omega-memory");
-  const sdkVersion = getPackageVersion("@future-agi/omega-sdk");
-  const workflows = await getOmegaWorkflows();
+  const [coreVersion, memoryVersion, sdkVersion, workflows] = await Promise.all([
+    getPackageVersion("@future-agi/omega-core"),
+    getPackageVersion("@future-agi/omega-memory"),
+    getPackageVersion("@future-agi/omega-sdk"),
+    getOmegaWorkflows(),
+  ]);
   const available = Boolean(coreVersion);
 
   return {

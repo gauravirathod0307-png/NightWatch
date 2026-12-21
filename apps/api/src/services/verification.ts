@@ -31,24 +31,150 @@ const OVERNIGHT_STATE_FILE = resolve(
   "state.json"
 );
 
-async function getGitDiffForBranch(branchName: string): Promise<string | null> {
+function looksLikeNoChangesSummary(summary: string): boolean {
+  const s = summary.toLowerCase();
+  return (
+    s.includes("do not exist in this repository") ||
+    s.includes("does not exist in this repository") ||
+    s.includes("no such file") ||
+    s.includes("no changes can or need to be made") ||
+    s.includes("no changes were made")
+  );
+}
+
+async function getGitDiffForBranch(
+  branchName: string,
+  targetFile?: string
+): Promise<{ diff: string | null; matchesTargetFile: boolean; changedFiles: string[] }> {
   if (!branchName || branchName === "main" || branchName === "master") {
-    return null;
+    return { diff: null, matchesTargetFile: false, changedFiles: [] };
   }
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout: filesStdout } = await execFileAsync(
       "git",
-      ["diff", "--no-color", `main...${branchName}`, "--"],
-      { cwd: PROJECT_ROOT, timeout: 10000, maxBuffer: 512 * 1024 }
+      ["diff", "--name-only", `main...${branchName}`, "--"],
+      { cwd: PROJECT_ROOT, timeout: 10000 }
     );
+    const changedFiles = filesStdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    const normalizedTarget = targetFile?.replace(/\\/g, "/").trim() ?? "";
+    const matchesTargetFile = normalizedTarget
+      ? changedFiles.some(
+          (f) => f === normalizedTarget || f.endsWith(`/${normalizedTarget}`)
+        )
+      : changedFiles.length > 0;
+
+    // If a target file was specified and the branch only touches unrelated files,
+    // don't attach a misleading unrelated diff.
+    if (normalizedTarget && !matchesTargetFile) {
+      return { diff: null, matchesTargetFile: false, changedFiles };
+    }
+
+    const diffArgs = normalizedTarget
+      ? ["diff", "--no-color", `main...${branchName}`, "--", normalizedTarget]
+      : ["diff", "--no-color", `main...${branchName}`, "--"];
+
+    const { stdout } = await execFileAsync("git", diffArgs, {
+      cwd: PROJECT_ROOT,
+      timeout: 10000,
+      maxBuffer: 512 * 1024,
+    });
     const trimmed = stdout.trim();
-    if (!trimmed) return null;
-    return trimmed.length > 1800
-      ? `${trimmed.slice(0, 1800)}\n... (diff truncated)`
-      : trimmed;
+    if (!trimmed) {
+      return { diff: null, matchesTargetFile, changedFiles };
+    }
+    const diff =
+      trimmed.length > 2400
+        ? `${trimmed.slice(0, 2400)}\n... (diff truncated)`
+        : trimmed;
+    return { diff, matchesTargetFile, changedFiles };
   } catch {
-    return null;
+    return { diff: null, matchesTargetFile: false, changedFiles: [] };
   }
+}
+
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatEffort(minutes: number | null): string {
+  if (minutes === null || minutes <= 0) return "0 min";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+function explainQualityGate(status: string, analyzed: boolean): string {
+  if (!analyzed) {
+    return "No code scan has completed yet, so the Quality Gate has not been evaluated.";
+  }
+  switch (status.toUpperCase()) {
+    case "OK":
+      return "All configured Quality Gate conditions are passing.";
+    case "ERROR":
+      return "One or more Quality Gate conditions are failing and require attention before release.";
+    case "WARN":
+      return "Quality Gate passed with warnings that should be reviewed.";
+    case "NONE":
+    default:
+      return "No Quality Gate conditions are configured/evaluated for this project yet in SonarQube.";
+  }
+}
+
+function computeReadinessVerdict(params: {
+  analyzed: boolean;
+  qualityGateStatus: string;
+  vulnerabilities: number | null;
+  bugs: number | null;
+  p0Count: number;
+  verificationPassed: boolean | null;
+}): { level: "healthy" | "attention" | "action_required" | "awaiting_scan"; label: string; reason: string } {
+  if (!params.analyzed) {
+    return {
+      level: "awaiting_scan",
+      label: "Awaiting First Scan",
+      reason: "Connect and scan this repository to generate baseline metrics.",
+    };
+  }
+  if (
+    params.qualityGateStatus === "ERROR" ||
+    params.verificationPassed === false ||
+    params.p0Count > 0 ||
+    (params.vulnerabilities ?? 0) > 0
+  ) {
+    const reasons: string[] = [];
+    if (params.qualityGateStatus === "ERROR") reasons.push("Quality Gate failing");
+    if (params.p0Count > 0) reasons.push(`${params.p0Count} P0 critical issue(s)`);
+    if ((params.vulnerabilities ?? 0) > 0)
+      reasons.push(`${params.vulnerabilities} security vulnerability(ies)`);
+    if (params.verificationPassed === false) reasons.push("build verification failed");
+    return {
+      level: "action_required",
+      label: "Action Required",
+      reason: reasons.join(" · "),
+    };
+  }
+  if ((params.bugs ?? 0) > 0) {
+    return {
+      level: "attention",
+      label: "Needs Attention",
+      reason: `${params.bugs} open bug(s) remain to review.`,
+    };
+  }
+  return {
+    level: "healthy",
+    label: "Healthy",
+    reason: "No blocking vulnerabilities, bugs, or P0 issues detected.",
+  };
+}
+
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
 
 interface OvernightStateSummary {
@@ -98,18 +224,78 @@ export interface VerificationResult {
   verifiedAt: string;
 }
 
+export interface MorningReportFixItem {
+  runId: string;
+  issueKey: string;
+  file: string;
+  line: number | null;
+  rule: string;
+  branchName: string;
+  attemptNumber: number;
+  maxAttempts: number;
+  status: string;
+  explanation: string;
+  diff: string | null;
+  noChangesApplied?: boolean;
+  mismatchReason?: string | null;
+}
+
+export interface MorningReportHotspotFile {
+  file: string;
+  issueCount: number;
+  p0Count: number;
+  highestPriority: string;
+}
+
+export interface MorningReportApprovedIssue {
+  issueKey: string;
+  file: string;
+  line: number | null;
+  rule: string;
+  type: string;
+  severity: string;
+  priorityLevel: string;
+  priorityScore: number;
+  message: string;
+  effortMinutes: number | null;
+  tirionRunId: string | null;
+  tirionStatus: string | null;
+  branchName: string | null;
+  explanation: string | null;
+  diff: string | null;
+  noChangesApplied?: boolean;
+  mismatchReason?: string | null;
+}
+
 export interface MorningReport {
   reportId: string;
   projectKey: string;
   generatedAt: string;
   reportMarkdownPath: string;
   reportJsonPath: string;
+  readinessLabel?: string;
+  readinessReason?: string;
   qualityGateStatus: string;
+  qualityGateExplanation?: string;
   totalIssues: number | null;
   bugs: number | null;
   vulnerabilities: number | null;
   codeSmells: number | null;
+  securityHotspots?: number | null;
+  coverage?: number | null;
+  duplications?: number | null;
+  linesOfCode?: number | null;
+  technicalDebtMinutes?: number | null;
+  p0Count?: number;
+  p1Count?: number;
+  p2Count?: number;
+  p3Count?: number;
+  autoFixEligibleCount?: number;
   riskyCount: number;
+  approvedIssuesCount?: number;
+  approvedIssues?: MorningReportApprovedIssue[];
+  topHotspotFiles?: MorningReportHotspotFile[];
+  recommendedActions?: string[];
   tirionRunsTotal: number;
   tirionRunsFailed: number;
   tirionRunsAwaitingVerification: number;
@@ -117,6 +303,7 @@ export interface MorningReport {
   omegaWorkflowsCompleted: number;
   verificationPassed: boolean | null;
   verifiedFixedCount: number;
+  fixedFixes: MorningReportFixItem[];
   markdown: string;
 }
 
@@ -293,10 +480,14 @@ export async function generateMorningReport(
   const reportMarkdownPath = resolve(REPORTS_DIR, `${reportId}.md`);
   const reportJsonPath = resolve(REPORTS_DIR, `${reportId}.json`);
 
-  const verifiedFixedCount =
+  const projectVerification =
     verification && verification.projectKey === analysis.projectKey
-      ? verification.resolvedIssueKeys.length
-      : 0;
+      ? verification
+      : null;
+
+  const verifiedFixedCount = projectVerification
+    ? projectVerification.resolvedIssueKeys.length
+    : 0;
 
   const tirionFailed = projectTirionRuns.filter(
     (r) => r.status === "failed"
@@ -308,116 +499,403 @@ export async function generateMorningReport(
     (w) => w.status === "completed"
   ).length;
 
-  const topIssuesLines =
-    queue.length === 0
-      ? ["- No unresolved issues reported by SonarQube."]
-      : queue.slice(0, 10).map(
-          (i, idx) =>
-            `${idx + 1}. **[${i.priorityLevel} · ${i.priorityScore}]** \`${i.file}${
-              i.line ? `:${i.line}` : ""
-            }\` — ${i.message} (${i.type}, ${i.severity}${
-              i.requiresHumanApproval ? ", **HUMAN APPROVAL REQUIRED**" : ""
-            })`
-        );
+  const qualityGateExplanation = explainQualityGate(
+    analysis.qualityGate.status,
+    analysis.analyzed
+  );
 
-  // Gather real git diffs for every Tirion fix branch (never fabricated).
+  const readiness = computeReadinessVerdict({
+    analyzed: analysis.analyzed,
+    qualityGateStatus: analysis.qualityGate.status,
+    vulnerabilities: analysis.measures.vulnerabilities,
+    bugs: analysis.measures.bugs,
+    p0Count: summary.p0,
+    verificationPassed: projectVerification ? projectVerification.passed : null,
+  });
+
+  // Group prioritized issues by file to surface top hotspot files.
+  const fileStats = new Map<
+    string,
+    { issueCount: number; p0Count: number; bestRank: number; highestPriority: string }
+  >();
+  const rankMap: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
+  for (const item of queue) {
+    const existing = fileStats.get(item.file) ?? {
+      issueCount: 0,
+      p0Count: 0,
+      bestRank: 4,
+      highestPriority: "P3",
+    };
+    existing.issueCount += 1;
+    if (item.priorityLevel === "P0") existing.p0Count += 1;
+    const itemRank = rankMap[item.priorityLevel] ?? 4;
+    if (itemRank < existing.bestRank) {
+      existing.bestRank = itemRank;
+      existing.highestPriority = item.priorityLevel;
+    }
+    fileStats.set(item.file, existing);
+  }
+  const topHotspotFiles: MorningReportHotspotFile[] = Array.from(
+    fileStats.entries()
+  )
+    .map(([file, stats]) => ({
+      file,
+      issueCount: stats.issueCount,
+      p0Count: stats.p0Count,
+      highestPriority: stats.highestPriority,
+    }))
+    .sort((a, b) => b.p0Count - a.p0Count || b.issueCount - a.issueCount)
+    .slice(0, 5);
+
+  const topIssuesTableRows =
+    queue.length === 0
+      ? ["| — | — | No unresolved issues reported by SonarQube. | — | — | — |"]
+      : queue.slice(0, 12).map((i, idx) => {
+          const location = `\`${i.file}${i.line ? `:${i.line}` : ""}\``;
+          const gate = i.requiresHumanApproval ? "Human Approval" : "Auto-Fix OK";
+          const effort = i.effortMinutes !== null ? `${i.effortMinutes}m` : "—";
+          return `| ${idx + 1} | **${i.priorityLevel} · ${i.priorityScore}** | ${location} | ${i.type} (${i.severity}) | ${effort} · ${gate} | ${escapeMarkdownCell(i.message)} |`;
+        });
+
+  // Gather real git diffs for every Tirion fix branch, filtering out unrelated diffs.
   const fixedRunsWithDiffs = await Promise.all(
     projectTirionRuns
       .filter((r) => r.status === "awaiting_verification" || r.exitCode === 0)
       .slice(0, 10)
       .map(async (run) => {
-        const diff = await getGitDiffForBranch(run.branchName);
-        return { run, diff };
+        const noChangesInSummary = looksLikeNoChangesSummary(run.summary);
+        const diffInfo = await getGitDiffForBranch(run.branchName, run.file);
+        const noChangesApplied =
+          noChangesInSummary || !diffInfo.matchesTargetFile || !diffInfo.diff;
+        let mismatchReason: string | null = null;
+        if (noChangesInSummary) {
+          mismatchReason =
+            "Tirion reported that the target file was not present in the local workspace, so no fix was applied.";
+        } else if (!diffInfo.matchesTargetFile) {
+          mismatchReason =
+            diffInfo.changedFiles.length > 0
+              ? `Branch did not modify ${run.file} (unrelated files omitted to keep this report accurate).`
+              : `No committed changes found for ${run.file} on ${run.branchName}.`;
+        }
+        return {
+          run,
+          diff: noChangesApplied ? null : diffInfo.diff,
+          noChangesApplied,
+          mismatchReason,
+        };
       })
   );
 
+  const appliedFixes = fixedRunsWithDiffs.filter((f) => !f.noChangesApplied);
+  const skippedFixes = fixedRunsWithDiffs.filter((f) => f.noChangesApplied);
+
+  // Collect ALL approved bugs/issues for this project and link each to its latest Tirion run & diff.
+  const latestRunByIssue = new Map<string, (typeof projectTirionRuns)[number]>();
+  for (const run of projectTirionRuns) {
+    if (!latestRunByIssue.has(run.issueKey)) {
+      latestRunByIssue.set(run.issueKey, run);
+    }
+  }
+  const diffByRunId = new Map(
+    fixedRunsWithDiffs.map((entry) => [entry.run.runId, entry])
+  );
+
+  const approvedQueueIssues = queue.filter((i) => i.trackedStatus === "approved");
+  const approvedIssues: MorningReportApprovedIssue[] = await Promise.all(
+    approvedQueueIssues.map(async (issue) => {
+      const run = latestRunByIssue.get(issue.key) ?? null;
+      if (!run) {
+        return {
+          issueKey: issue.key,
+          file: issue.file,
+          line: issue.line,
+          rule: issue.rule,
+          type: issue.type,
+          severity: issue.severity,
+          priorityLevel: issue.priorityLevel,
+          priorityScore: issue.priorityScore,
+          message: issue.message,
+          effortMinutes: issue.effortMinutes,
+          tirionRunId: null,
+          tirionStatus: "awaiting_fix",
+          branchName: null,
+          explanation: null,
+          diff: null,
+          noChangesApplied: false,
+          mismatchReason: null,
+        };
+      }
+
+      const cached = diffByRunId.get(run.runId);
+      if (cached) {
+        return {
+          issueKey: issue.key,
+          file: issue.file,
+          line: issue.line,
+          rule: issue.rule,
+          type: issue.type,
+          severity: issue.severity,
+          priorityLevel: issue.priorityLevel,
+          priorityScore: issue.priorityScore,
+          message: issue.message,
+          effortMinutes: issue.effortMinutes,
+          tirionRunId: run.runId,
+          tirionStatus: run.status,
+          branchName: run.branchName,
+          explanation: run.summary,
+          diff: cached.diff,
+          noChangesApplied: cached.noChangesApplied,
+          mismatchReason: cached.mismatchReason,
+        };
+      }
+
+      const noChangesInSummary = looksLikeNoChangesSummary(run.summary);
+      const diffInfo = await getGitDiffForBranch(run.branchName, run.file);
+      const noChangesApplied =
+        noChangesInSummary || !diffInfo.matchesTargetFile || !diffInfo.diff;
+      const mismatchReason = noChangesInSummary
+        ? "Tirion reported that the target file was not present in the local workspace, so no fix was applied."
+        : !diffInfo.matchesTargetFile
+        ? diffInfo.changedFiles.length > 0
+          ? `Branch did not modify ${run.file} (unrelated files omitted to keep this report accurate).`
+          : `No committed changes found for ${run.file} on ${run.branchName}.`
+        : null;
+
+      return {
+        issueKey: issue.key,
+        file: issue.file,
+        line: issue.line,
+        rule: issue.rule,
+        type: issue.type,
+        severity: issue.severity,
+        priorityLevel: issue.priorityLevel,
+        priorityScore: issue.priorityScore,
+        message: issue.message,
+        effortMinutes: issue.effortMinutes,
+        tirionRunId: run.runId,
+        tirionStatus: run.status,
+        branchName: run.branchName,
+        explanation: run.summary,
+        diff: noChangesApplied ? null : diffInfo.diff,
+        noChangesApplied,
+        mismatchReason,
+      };
+    })
+  );
+
+  const approvedAwaitingFixCount = approvedIssues.filter(
+    (i) => i.tirionStatus === "awaiting_fix"
+  ).length;
+
+  // Build actionable next steps strictly from real findings.
+  const recommendedActions: string[] = [];
+  if (!analysis.analyzed) {
+    recommendedActions.push(
+      `Run an initial SonarQube scan for \`${analysis.projectKey}\` to establish a code health baseline.`
+    );
+  }
+  if (approvedAwaitingFixCount > 0) {
+    recommendedActions.push(
+      `Run Tirion on the ${approvedAwaitingFixCount} approved bug(s)/issue(s) that are still awaiting a fix.`
+    );
+  }
+  if (appliedFixes.length > 0) {
+    recommendedActions.push(
+      `Review and approve/merge the ${appliedFixes.length} real code fix(es) on isolated Tirion branches.`
+    );
+  }
+  if (skippedFixes.length > 0) {
+    recommendedActions.push(
+      `Ensure \`${analysis.projectKey}\` is checked out as the Tirion target workspace before retrying fixes (${skippedFixes.length} attempt(s) could not find the target file locally).`
+    );
+  }
+  if (topHotspotFiles.length > 0) {
+    const top = topHotspotFiles[0];
+    recommendedActions.push(
+      `Prioritize \`${top.file}\` first — highest concentration with ${top.issueCount} open issue(s) (${top.p0Count} P0).`
+    );
+  }
+  if (summary.riskyCount > 0) {
+    recommendedActions.push(
+      `Triage ${summary.riskyCount} high-risk issue(s) requiring explicit human approval (e.g., security vulnerabilities and injection paths).`
+    );
+  }
+  if (analysis.analyzed && analysis.qualityGate.status === "NONE") {
+    recommendedActions.push(
+      `Configure Quality Gate conditions for \`${analysis.projectKey}\` in SonarQube so future reports show PASS/FAIL status.`
+    );
+  }
+  if (!projectVerification) {
+    recommendedActions.push(
+      `Run automated verification (\`POST /api/verification/run\`) to verify API/Web production builds and capture before/after snapshots.`
+    );
+  } else if (!projectVerification.passed) {
+    recommendedActions.push(
+      `Investigate the failing verification step (API Build: ${projectVerification.apiBuild.passed ? "PASS" : "FAIL"}, Web Build: ${projectVerification.webBuild.passed ? "PASS" : "FAIL"}).`
+    );
+  }
+  if (recommendedActions.length === 0) {
+    recommendedActions.push(
+      "Everything looks healthy — monitor the next scheduled SonarQube scan."
+    );
+  }
+
   const plainEnglishSummary = [
     analysis.analyzed
-      ? `Good morning! NightWatch checked **${analysis.projectKey}** on SonarQube. Right now the Quality Gate is **${analysis.qualityGate.status}** with **${analysis.totalIssues ?? 0}** open issues (**${analysis.measures.bugs ?? 0}** bugs, **${analysis.measures.vulnerabilities ?? 0}** security vulnerabilities, and **${analysis.measures.codeSmells ?? 0}** code smells).`
-      : `Good morning! NightWatch checked **${analysis.projectKey}**, and it is waiting for its first SonarQube code scan.`,
-    projectTirionRuns.length > 0
-      ? `Your coding agent (**Tirion**) made **${projectTirionRuns.length}** fix attempt(s) on isolated Git branches (never touching \`main\` directly). **${tirionAwaiting}** completed cleanly and are waiting for your review/merge, and **${tirionFailed}** failed and were safely logged.`
-      : `Tirion has not run any fix attempts for this repository yet.`,
-    overnightState
-      ? `During the latest overnight run (\`${overnightState.runId}\`), NightWatch completed **${overnightState.completedCycles}** cycle(s), recorded **${overnightState.failedCycles}** failed cycle(s), and recovered from interruptions **${overnightState.recoveries}** time(s).`
-      : `No unattended overnight runner log was found yet.`,
-    verification && verification.projectKey === analysis.projectKey
-      ? `The latest automated build check reported: **API Build ${verification.apiBuild.passed ? "PASSED" : "FAILED"}**, **Web Build ${verification.webBuild.passed ? "PASSED" : "FAILED"}**, and Quality Gate **${verification.before.qualityGateStatus} → ${verification.after.qualityGateStatus}**.`
-      : `No automated build verification run has been executed yet.`,
+      ? `**Status: ${readiness.label}** — ${readiness.reason}`
+      : `**Status: ${readiness.label}** — ${readiness.reason}`,
+    analysis.analyzed
+      ? `NightForge analyzed **${analysis.projectKey}** on SonarQube. Quality Gate is **${analysis.qualityGate.status}** (${qualityGateExplanation}) with **${analysis.totalIssues ?? 0}** open issues (**${analysis.measures.bugs ?? 0}** bugs, **${analysis.measures.vulnerabilities ?? 0}** vulnerabilities, and **${analysis.measures.codeSmells ?? 0}** code smells). Estimated remediation effort: **${formatEffort(analysis.measures.technicalDebtMinutes ?? summary.totalEffortMinutes)}**.`
+      : `NightForge checked **${analysis.projectKey}**, and it is awaiting its first SonarQube code scan.`,
+    projectTirionRuns.length > 0 || approvedIssues.length > 0
+      ? `Approved bugs/issues for this repo: **${approvedIssues.length}** (**${approvedAwaitingFixCount}** awaiting Tirion fix). Tirion recorded **${projectTirionRuns.length}** fix attempt(s): **${appliedFixes.length}** with verified code diffs ready for review, **${skippedFixes.length}** with no changes applied, and **${tirionFailed}** failed.`
+      : `No issues have been approved and Tirion has not run any fix attempts for this repository yet.`,
+    projectVerification
+      ? `Latest build verification: **API Build ${projectVerification.apiBuild.passed ? "PASSED" : "FAILED"}** (${formatDuration(projectVerification.apiBuild.durationMs)}), **Web Build ${projectVerification.webBuild.passed ? "PASSED" : "FAILED"}** (${formatDuration(projectVerification.webBuild.durationMs)}), Quality Gate **${projectVerification.before.qualityGateStatus} → ${projectVerification.after.qualityGateStatus}**.`
+      : `No automated build verification run has been executed yet for \`${analysis.projectKey}\`.`,
   ].join("\n\n");
 
   const fixDetailsSection =
     fixedRunsWithDiffs.length === 0
       ? [
-          `- No completed Tirion fixes with committed changes yet.`,
-          `  Once Tirion fixes a bug on an isolated branch, the exact explanation and \`git diff\` code will appear here automatically.`,
+          `- No completed Tirion fixes recorded yet for \`${analysis.projectKey}\`.`,
+          `  Once Tirion fixes an issue on an isolated branch, the exact explanation and \`git diff\` will appear here.`,
         ]
-      : fixedRunsWithDiffs.flatMap(({ run, diff }, idx) => [
-          `### ${idx + 1}. \`${run.file}${run.line ? `:${run.line}` : ""}\` (${run.rule})`,
-          `- **Branch:** \`${run.branchName}\` (Attempt ${run.attemptNumber}/${run.maxAttempts})`,
-          `- **Status:** \`${run.status}\``,
-          `- **What NightWatch changed (in simple words):** ${run.summary}`,
-          ...(diff
-            ? [
-                `- **Actual Code Diff (\`main...${run.branchName}\`):**`,
+      : [
+          ...(appliedFixes.length > 0
+            ? appliedFixes.flatMap(({ run, diff }, idx) => [
+                `### ${idx + 1}. \`${run.file}${run.line ? `:${run.line}` : ""}\` (${run.rule})`,
+                `- **Branch:** \`${run.branchName}\` (Attempt ${run.attemptNumber}/${run.maxAttempts})`,
+                `- **Status:** \`${run.status}\``,
+                `- **Summary:** ${run.summary}`,
+                `- **Code Diff (\`main...${run.branchName}\`):**`,
                 `\`\`\`diff`,
-                diff,
+                diff ?? "",
                 `\`\`\``,
+                ``,
+              ])
+            : []),
+          ...(skippedFixes.length > 0
+            ? [
+                `### Attempts With No Code Changes Applied (${skippedFixes.length})`,
+                ``,
+                ...skippedFixes.map(
+                  ({ run, mismatchReason }) =>
+                    `- **\`${run.file}${run.line ? `:${run.line}` : ""}\`** (${run.rule}, branch \`${run.branchName}\`): ${mismatchReason ?? run.summary}`
+                ),
               ]
-            : [
-                `- **Code Diff:** No committed diff found between \`main\` and \`${run.branchName}\` yet.`,
-              ]),
-          ``,
-        ]);
+            : []),
+        ];
+
+  const hotspotLines =
+    topHotspotFiles.length === 0
+      ? ["- No hotspot files identified."]
+      : topHotspotFiles.map(
+          (h, idx) =>
+            `${idx + 1}. \`${h.file}\` — **${h.issueCount}** issue(s)${
+              h.p0Count > 0 ? ` (**${h.p0Count} P0**)` : ""
+            } · highest priority **${h.highestPriority}**`
+        );
+
+  const approvedTableRows =
+    approvedIssues.length === 0
+      ? ["| — | — | No approved bugs/issues for this repository yet. | — | — | — |"]
+      : approvedIssues.map((item, idx) => {
+          const location = `\`${item.file}${item.line ? `:${item.line}` : ""}\``;
+          const statusLabel = item.noChangesApplied
+            ? `No changes (${item.tirionStatus ?? "attempted"})`
+            : item.tirionStatus === "awaiting_fix"
+            ? "Approved — awaiting fix"
+            : item.tirionStatus ?? "approved";
+          return `| ${idx + 1} | **${item.priorityLevel} · ${item.priorityScore}** | ${location} | ${item.type} (${item.severity}) | \`${statusLabel}\` | ${escapeMarkdownCell(item.message)} |`;
+        });
+
+  const approvedDiffBlocks = approvedIssues
+    .filter((i) => i.diff && !i.noChangesApplied)
+    .flatMap((item, idx) => [
+      `#### ${idx + 1}. \`${item.file}${item.line ? `:${item.line}` : ""}\` (${item.rule})`,
+      `- **Branch:** \`${item.branchName}\``,
+      ...(item.explanation ? [`- **Summary:** ${item.explanation}`] : []),
+      `\`\`\`diff`,
+      item.diff ?? "",
+      `\`\`\``,
+      ``,
+    ]);
 
   const markdown = [
-    `# NightWatch Morning Engineering Report`,
+    `# NightForge Morning Engineering Report`,
     ``,
-    `- **Report ID:** \`${reportId}\``,
-    `- **Generated:** ${generatedAt}`,
-    `- **Project Key:** \`${analysis.projectKey}\``,
-    `- **SonarQube Host:** ${analysis.hostUrl}`,
+    `| Field | Value |`,
+    `| --- | --- |`,
+    `| **Report ID** | \`${reportId}\` |`,
+    `| **Generated** | ${generatedAt} |`,
+    `| **Project Key** | \`${analysis.projectKey}\` |`,
+    `| **Readiness** | **${readiness.label}** |`,
+    `| **SonarQube Host** | ${analysis.hostUrl} |`,
     ``,
-    `## Plain-English Overnight Summary`,
+    `## Executive Summary`,
     ``,
     plainEnglishSummary,
     ``,
-    `## 1. Code Fixes Applied by Tirion (With Real Code Diffs)`,
+    `## Recommended Next Steps`,
+    ``,
+    ...recommendedActions.map((action) => `- [ ] ${action}`),
+    ``,
+    `## 1. Approved Bugs & Issues (${approvedIssues.length})`,
+    ``,
+    `| # | Priority | Location | Type & Severity | Status | Summary |`,
+    `| --- | --- | --- | --- | --- | --- |`,
+    ...approvedTableRows,
+    ...(approvedDiffBlocks.length > 0
+      ? [``, `### Code Diffs for Approved Bugs`, ``, ...approvedDiffBlocks]
+      : []),
+    ``,
+    `## 2. Code Health & Quality Gate`,
+    ``,
+    `| Metric | Value |`,
+    `| --- | --- |`,
+    `| **Analyzed** | ${analysis.analyzed ? "Yes" : "No (awaiting first scan)"} |`,
+    `| **Quality Gate** | **${analysis.qualityGate.status}** |`,
+    `| **Total Unresolved Issues** | ${analysis.totalIssues ?? "N/A"} |`,
+    `| **Bugs** | ${analysis.measures.bugs ?? "N/A"} |`,
+    `| **Vulnerabilities** | ${analysis.measures.vulnerabilities ?? "N/A"} |`,
+    `| **Code Smells** | ${analysis.measures.codeSmells ?? "N/A"} |`,
+    `| **Security Hotspots** | ${analysis.measures.securityHotspots ?? "N/A"} |`,
+    `| **Lines of Code** | ${analysis.measures.linesOfCode ?? "N/A"} |`,
+    `| **Coverage** | ${analysis.measures.coverage !== null ? `${analysis.measures.coverage}%` : "N/A"} |`,
+    `| **Duplications** | ${analysis.measures.duplications !== null ? `${analysis.measures.duplications}%` : "N/A"} |`,
+    `| **Technical Debt** | ${formatEffort(analysis.measures.technicalDebtMinutes ?? summary.totalEffortMinutes)} |`,
+    ``,
+    `> ${qualityGateExplanation}`,
+    ``,
+    `## 3. Priority Breakdown & Top Hotspot Files`,
+    ``,
+    `| Priority | Count | Share | Notes |`,
+    `| --- | --- | --- | --- |`,
+    `| **P0 (Critical)** | ${summary.p0} | ${summary.total ? Math.round((summary.p0 / summary.total) * 100) : 0}% | Fix immediately |`,
+    `| **P1 (High)** | ${summary.p1} | ${summary.total ? Math.round((summary.p1 / summary.total) * 100) : 0}% | High impact bugs/risks |`,
+    `| **P2 (Medium)** | ${summary.p2} | ${summary.total ? Math.round((summary.p2 / summary.total) * 100) : 0}% | Maintainability & smells |`,
+    `| **P3 (Low)** | ${summary.p3} | ${summary.total ? Math.round((summary.p3 / summary.total) * 100) : 0}% | Low-risk cleanup |`,
+    ``,
+    `- **Human Approval Required:** ${summary.riskyCount} · **Auto-Fix Eligible:** ${summary.autoFixEligibleCount} · **Ranked Sample:** ${summary.total} issue(s)`,
+    ``,
+    `### Top Hotspot Files`,
+    ``,
+    ...hotspotLines,
+    ``,
+    `## 4. Top Prioritized Issues`,
+    ``,
+    `| # | Priority | Location | Type & Severity | Effort & Gate | Summary |`,
+    `| --- | --- | --- | --- | --- | --- |`,
+    ...topIssuesTableRows,
+    ``,
+    `## 5. Code Fixes Applied by Tirion`,
     ``,
     ...fixDetailsSection,
     ``,
-    `## 2. Quality Gate & Code Health`,
+    `## 6. Overnight Runner & Omega Workflows`,
     ``,
-    `- **Analyzed:** ${analysis.analyzed ? "Yes" : "No (awaiting first scan)"}`,
-    `- **Quality Gate:** **${analysis.qualityGate.status}**`,
-    `- **Total Unresolved Issues:** ${analysis.totalIssues ?? "N/A"}`,
-    `- **Bugs:** ${analysis.measures.bugs ?? "N/A"}`,
-    `- **Vulnerabilities:** ${analysis.measures.vulnerabilities ?? "N/A"}`,
-    `- **Code Smells:** ${analysis.measures.codeSmells ?? "N/A"}`,
-    `- **Security Hotspots:** ${analysis.measures.securityHotspots ?? "N/A"}`,
-    `- **Coverage:** ${
-      analysis.measures.coverage !== null
-        ? `${analysis.measures.coverage}%`
-        : "N/A"
-    }`,
-    `- **Duplications:** ${
-      analysis.measures.duplications !== null
-        ? `${analysis.measures.duplications}%`
-        : "N/A"
-    }`,
-    ``,
-    `## 3. Prioritized Issue Queue`,
-    ``,
-    `- **Total Ranked:** ${summary.total} (P0: ${summary.p0}, P1: ${summary.p1}, P2: ${summary.p2}, P3: ${summary.p3})`,
-    `- **Human Approval Required:** ${summary.riskyCount}`,
-    `- **Auto-Fix Eligible:** ${summary.autoFixEligibleCount}`,
-    `- **Estimated Total Effort:** ${summary.totalEffortMinutes} min`,
-    ``,
-    ...topIssuesLines,
-    ``,
-    `## 4. Overnight Runner & Omega Workflows`,
-    ``,
-    `- **Tirion Runs Recorded:** ${projectTirionRuns.length} (Awaiting Verification: ${tirionAwaiting}, Failed: ${tirionFailed})`,
+    `- **Tirion Runs Recorded:** ${projectTirionRuns.length} (Applied Diffs: ${appliedFixes.length}, No-Change Attempts: ${skippedFixes.length}, Failed: ${tirionFailed})`,
     `- **Omega Durable Workflows:** ${projectWorkflows.length} (Completed: ${omegaCompleted})`,
     ...(overnightState
       ? [
@@ -426,21 +904,20 @@ export async function generateMorningReport(
         ]
       : [`- **Overnight Run:** Not recorded yet.`]),
     ``,
-    `## 5. Automated Verification`,
+    `## 7. Automated Verification`,
     ``,
-    verification && verification.projectKey === analysis.projectKey
+    projectVerification
       ? [
-          `- **Overall:** ${verification.passed ? "PASSED" : "NOT PASSED"}`,
-          `- **API Build:** ${verification.apiBuild.passed ? "PASS" : "FAIL"} (${verification.apiBuild.durationMs} ms)`,
-          `- **Web Build:** ${verification.webBuild.passed ? "PASS" : "FAIL"} (${verification.webBuild.durationMs} ms)`,
-          `- **Quality Gate Before → After:** ${verification.before.qualityGateStatus} → ${verification.after.qualityGateStatus}`,
-          `- **Verified Resolved Issues:** ${verification.resolvedIssueKeys.length}`,
-          `- **New Issues:** ${verification.newIssueKeys.length}`,
+          `- **Overall:** ${projectVerification.passed ? "PASSED" : "NOT PASSED"}`,
+          `- **API Build:** ${projectVerification.apiBuild.passed ? "PASS" : "FAIL"} (${formatDuration(projectVerification.apiBuild.durationMs)})`,
+          `- **Web Build:** ${projectVerification.webBuild.passed ? "PASS" : "FAIL"} (${formatDuration(projectVerification.webBuild.durationMs)})`,
+          `- **Quality Gate Before → After:** ${projectVerification.before.qualityGateStatus} → ${projectVerification.after.qualityGateStatus}`,
+          `- **Verified Resolved Issues:** ${projectVerification.resolvedIssueKeys.length} · **New Issues:** ${projectVerification.newIssueKeys.length}`,
         ].join("\n")
       : `- No automated verification run recorded yet for \`${analysis.projectKey}\`. Run \`POST /api/verification/run\`.`,
     ``,
     `---`,
-    `*Generated strictly from real NightWatch execution logs, live SonarQube analysis, and actual Git diffs. No fabricated results.*`,
+    `*Generated strictly from real NightForge execution logs, live SonarQube analysis, and verified Git diffs. No fabricated or unrelated results.*`,
   ].join("\n");
 
   const report: MorningReport = {
@@ -449,22 +926,53 @@ export async function generateMorningReport(
     generatedAt,
     reportMarkdownPath,
     reportJsonPath,
+    readinessLabel: readiness.label,
+    readinessReason: readiness.reason,
     qualityGateStatus: analysis.qualityGate.status,
+    qualityGateExplanation,
     totalIssues: analysis.totalIssues,
     bugs: analysis.measures.bugs,
     vulnerabilities: analysis.measures.vulnerabilities,
     codeSmells: analysis.measures.codeSmells,
+    securityHotspots: analysis.measures.securityHotspots,
+    coverage: analysis.measures.coverage,
+    duplications: analysis.measures.duplications,
+    linesOfCode: analysis.measures.linesOfCode,
+    technicalDebtMinutes: analysis.measures.technicalDebtMinutes ?? summary.totalEffortMinutes,
+    p0Count: summary.p0,
+    p1Count: summary.p1,
+    p2Count: summary.p2,
+    p3Count: summary.p3,
+    autoFixEligibleCount: summary.autoFixEligibleCount,
     riskyCount: summary.riskyCount,
+    approvedIssuesCount: approvedIssues.length,
+    approvedIssues,
+    topHotspotFiles,
+    recommendedActions,
     tirionRunsTotal: projectTirionRuns.length,
     tirionRunsFailed: tirionFailed,
     tirionRunsAwaitingVerification: tirionAwaiting,
     omegaWorkflowsTotal: projectWorkflows.length,
     omegaWorkflowsCompleted: omegaCompleted,
-    verificationPassed:
-      verification && verification.projectKey === analysis.projectKey
-        ? verification.passed
-        : null,
+    verificationPassed: projectVerification ? projectVerification.passed : null,
     verifiedFixedCount,
+    fixedFixes: fixedRunsWithDiffs.map(
+      ({ run, diff, noChangesApplied, mismatchReason }) => ({
+        runId: run.runId,
+        issueKey: run.issueKey,
+        file: run.file,
+        line: run.line,
+        rule: run.rule,
+        branchName: run.branchName,
+        attemptNumber: run.attemptNumber,
+        maxAttempts: run.maxAttempts,
+        status: run.status,
+        explanation: run.summary,
+        diff,
+        noChangesApplied,
+        mismatchReason,
+      })
+    ),
     markdown,
   };
 

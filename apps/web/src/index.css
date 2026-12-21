@@ -3,12 +3,13 @@
 }
 html {
   min-width: 320px;
-  background: #080e19;
+  background: #0d0b10;
 }
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  background: #0d0b10;
 }
 button {
   font-family: inherit;

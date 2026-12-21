@@ -289,3 +289,206 @@ export async function runTirionFixForIssue(params: {
   await saveTirionRuns(existingRuns);
   return record;
 }
+
+export interface CompanionAskResult {
+  answer: string;
+  source: "tirion";
+  model: string | null;
+  answeredAt: string;
+}
+
+export async function askTirionCompanion(params: {
+  question: string;
+  context?: string;
+}): Promise<CompanionAskResult> {
+  const question = params.question.trim();
+  if (!question) {
+    throw new Error("Question cannot be empty.");
+  }
+
+  const tirionStatus = await getTirionStatus();
+  if (!tirionStatus.installed) {
+    throw new Error(tirionStatus.message);
+  }
+
+  const promptParts = [
+    "You are the NightWatch AI Companion inside an autonomous software maintenance dashboard.",
+    "Answer the user's question directly, accurately, and concisely in plain English.",
+    "Do NOT modify any files or run destructive commands. Only read/answer using the provided live NightWatch context and repository files if needed.",
+    "Never invent fake bug counts, fake test results, or fake fixes.",
+  ];
+
+  if (params.context && params.context.trim()) {
+    promptParts.push("", "Live NightWatch Dashboard Context:", params.context.trim());
+  }
+
+  promptParts.push("", `User Question: ${question}`);
+
+  const tirionArgs = [
+    "--cd",
+    PROJECT_ROOT,
+    "--mode",
+    "ask",
+    "--prompt",
+    promptParts.join("\n"),
+    "--prompt-permission-mode",
+    "allow-and-record",
+    "--timeout",
+    "90",
+    "--quiet",
+  ];
+
+  const baseModelOverride = process.env.TIRION_BUILD_BASE_MODEL?.trim();
+
+  try {
+    const { stdout } = await execFileAsync(tirionStatus.executable, tirionArgs, {
+      cwd: PROJECT_ROOT,
+      timeout: 95000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+
+    const answer = stdout.trim();
+    if (!answer) {
+      throw new Error("Tirion returned an empty response.");
+    }
+
+    return {
+      answer,
+      source: "tirion",
+      model: baseModelOverride || null,
+      answeredAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    const err = error as { stderr?: string; message?: string };
+    const details =
+      err.stderr?.trim().slice(0, 600) ||
+      err.message ||
+      "Tirion AI request failed.";
+    throw new Error(details);
+  }
+}
+
+export interface MergeApprovedResult {
+  merged: boolean;
+  branchName: string | null;
+  message: string;
+}
+
+export async function mergeApprovedIssueBranch(
+  issueKey: string
+): Promise<MergeApprovedResult> {
+  const runs = await getTirionRuns();
+  const matchingRun = runs.find(
+    (r) =>
+      r.issueKey === issueKey &&
+      r.branchName &&
+      r.branchName !== "main" &&
+      r.branchName !== "master" &&
+      (r.exitCode === 0 || r.status === "awaiting_verification")
+  );
+
+  if (!matchingRun) {
+    return {
+      merged: false,
+      branchName: null,
+      message: "Approved (no completed Tirion fix branch found to merge).",
+    };
+  }
+
+  const branchName = matchingRun.branchName;
+
+  try {
+    await execFileAsync("git", ["rev-parse", "--verify", branchName], {
+      cwd: PROJECT_ROOT,
+      timeout: 10000,
+    });
+  } catch {
+    return {
+      merged: false,
+      branchName,
+      message: `Approved — branch "${branchName}" does not exist locally.`,
+    };
+  }
+
+  try {
+    const { stdout: dirty } = await execFileAsync(
+      "git",
+      ["status", "--porcelain"],
+      { cwd: PROJECT_ROOT, timeout: 10000 }
+    );
+    if (dirty.trim().length > 0) {
+      return {
+        merged: false,
+        branchName,
+        message: `Approved — skipped auto-merge of "${branchName}" because the working tree has uncommitted changes. Commit or stash first.`,
+      };
+    }
+  } catch (error) {
+    return {
+      merged: false,
+      branchName,
+      message: `Approved — could not verify git working tree: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+
+  try {
+    const { stdout: ahead } = await execFileAsync(
+      "git",
+      ["rev-list", "--count", `main..${branchName}`],
+      { cwd: PROJECT_ROOT, timeout: 10000 }
+    );
+    if (Number(ahead.trim()) === 0) {
+      return {
+        merged: false,
+        branchName,
+        message: `Approved — "${branchName}" has no new commits ahead of main.`,
+      };
+    }
+  } catch {
+    // Continue to merge attempt
+  }
+
+  const originalBranch = await getCurrentBranch(PROJECT_ROOT).catch(() => "");
+  try {
+    await execFileAsync("git", ["checkout", "main"], {
+      cwd: PROJECT_ROOT,
+      timeout: 15000,
+    });
+    await execFileAsync(
+      "git",
+      [
+        "merge",
+        "--no-ff",
+        branchName,
+        "-m",
+        `Merge approved NightWatch fix (${issueKey}) from ${branchName}`,
+      ],
+      { cwd: PROJECT_ROOT, timeout: 30000 }
+    );
+    return {
+      merged: true,
+      branchName,
+      message: `Merged approved branch "${branchName}" into main.`,
+    };
+  } catch (error) {
+    await execFileAsync("git", ["merge", "--abort"], {
+      cwd: PROJECT_ROOT,
+      timeout: 10000,
+    }).catch(() => {});
+    if (originalBranch && originalBranch !== "main") {
+      await execFileAsync("git", ["checkout", originalBranch], {
+        cwd: PROJECT_ROOT,
+        timeout: 10000,
+      }).catch(() => {});
+    }
+    return {
+      merged: false,
+      branchName,
+      message: `Approved — auto-merge aborted cleanly due to conflict/error: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+}

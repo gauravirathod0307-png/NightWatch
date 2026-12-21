@@ -295,7 +295,8 @@ export interface SonarScanRecord {
   name: string;
   repoUrl: string;
   durationMs: number;
-  status: "completed" | "failed";
+  status: "running" | "completed" | "failed";
+  phase?: string | null;
   message: string;
   error: string | null;
   scannedAt: string;
@@ -306,12 +307,23 @@ export const scanRepositoryWithSonarQube = (payload: {
   projectKey: string;
   name: string;
   visibility?: "public" | "private";
+  async?: boolean;
 }) =>
   apiRequest<SonarScanRecord>("/api/sonarqube/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+
+export const getSonarScanStatus = (projectKey: string) =>
+  apiRequest<{ scan: SonarScanRecord | null }>(
+    `/api/sonarqube/scan/status?projectKey=${encodeURIComponent(projectKey.trim())}`
+  );
+
+export const getSonarScans = () =>
+  apiRequest<{ total: number; scans: SonarScanRecord[] }>(
+    "/api/sonarqube/scans"
+  );
 
 export const createSonarQubeProject = (payload: {
   projectKey: string;
@@ -337,7 +349,16 @@ export const updateIssueStatus = (
   issueKey: string,
   status: TrackedIssueStatus
 ) =>
-  apiRequest<{ issueKey: string; status: TrackedIssueStatus; message: string }>(
+  apiRequest<{
+    issueKey: string;
+    status: TrackedIssueStatus;
+    merge?: {
+      merged: boolean;
+      branchName: string | null;
+      message: string;
+    };
+    message: string;
+  }>(
     `/api/prioritization/issues/${encodeURIComponent(issueKey)}/status`,
     {
       method: "PATCH",
@@ -418,18 +439,78 @@ export interface VerificationResult {
   verifiedAt: string;
 }
 
+export interface MorningReportFixItem {
+  runId: string;
+  issueKey: string;
+  file: string;
+  line: number | null;
+  rule: string;
+  branchName: string;
+  attemptNumber: number;
+  maxAttempts: number;
+  status: string;
+  explanation: string;
+  diff: string | null;
+  noChangesApplied?: boolean;
+  mismatchReason?: string | null;
+}
+
+export interface MorningReportHotspotFile {
+  file: string;
+  issueCount: number;
+  p0Count: number;
+  highestPriority: string;
+}
+
+export interface MorningReportApprovedIssue {
+  issueKey: string;
+  file: string;
+  line: number | null;
+  rule: string;
+  type: string;
+  severity: string;
+  priorityLevel: string;
+  priorityScore: number;
+  message: string;
+  effortMinutes: number | null;
+  tirionRunId: string | null;
+  tirionStatus: string | null;
+  branchName: string | null;
+  explanation: string | null;
+  diff: string | null;
+  noChangesApplied?: boolean;
+  mismatchReason?: string | null;
+}
+
 export interface MorningReport {
   reportId: string;
   projectKey: string;
   generatedAt: string;
   reportMarkdownPath: string;
   reportJsonPath: string;
+  readinessLabel?: string;
+  readinessReason?: string;
   qualityGateStatus: string;
+  qualityGateExplanation?: string;
   totalIssues: number | null;
   bugs: number | null;
   vulnerabilities: number | null;
   codeSmells: number | null;
+  securityHotspots?: number | null;
+  coverage?: number | null;
+  duplications?: number | null;
+  linesOfCode?: number | null;
+  technicalDebtMinutes?: number | null;
+  p0Count?: number;
+  p1Count?: number;
+  p2Count?: number;
+  p3Count?: number;
+  autoFixEligibleCount?: number;
   riskyCount: number;
+  approvedIssuesCount?: number;
+  approvedIssues?: MorningReportApprovedIssue[];
+  topHotspotFiles?: MorningReportHotspotFile[];
+  recommendedActions?: string[];
   tirionRunsTotal: number;
   tirionRunsFailed: number;
   tirionRunsAwaitingVerification: number;
@@ -437,8 +518,23 @@ export interface MorningReport {
   omegaWorkflowsCompleted: number;
   verificationPassed: boolean | null;
   verifiedFixedCount: number;
+  fixedFixes?: MorningReportFixItem[];
   markdown: string;
 }
+
+export interface CompanionAskResponse {
+  answer: string;
+  source: "tirion";
+  model: string | null;
+  answeredAt: string;
+}
+
+export const askCompanion = (question: string, context?: string) =>
+  apiRequest<CompanionAskResponse>("/api/companion/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question, context }),
+  });
 
 export const getLatestVerification = () =>
   apiRequest<{ verification: VerificationResult | null }>(

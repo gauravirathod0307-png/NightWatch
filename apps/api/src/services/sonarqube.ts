@@ -134,7 +134,7 @@ async function sonarGet<T>(url: URL, token: string): Promise<T> {
 
     if (response.status === 404) {
       throw new Error(
-        "SonarQube project not found. Confirm SONAR_PROJECT_KEY exists and has been analyzed."
+        "SonarQube project not found. It has not been created or scanned yet."
       );
     }
 

@@ -14,8 +14,10 @@ import {
   setTrackedIssueStatus,
 } from "./services/prioritization.js";
 import {
+  askTirionCompanion,
   getTirionRuns,
   getTirionStatus,
+  mergeApprovedIssueBranch,
   runTirionFixForIssue,
 } from "./services/tirion.js";
 import {
@@ -31,7 +33,12 @@ import {
   getLatestVerification,
   runAutomatedVerification,
 } from "./services/verification.js";
-import { scanGitHubRepositoryWithSonarQube } from "./services/scanner.js";
+import {
+  getSonarScans,
+  getSonarScanStatus,
+  scanGitHubRepositoryWithSonarQube,
+  startGitHubRepositoryScan,
+} from "./services/scanner.js";
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const envPath = resolve(currentDirectory, "../../../.env");
@@ -239,7 +246,9 @@ async function getGitHubRepositories(): Promise<GitHubRepository[]> {
 
 async function startServer() {
   await app.register(cors, {
-    origin: "http://localhost:5173",
+    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   });
 
   app.get("/", async () => {
@@ -362,19 +371,21 @@ async function startServer() {
     }
   });
 
-  // 1-click auto-scanner: shallow clone any public GitHub repo to temp dir and scan with SonarQube
+  // 1-click & automatic scanner: shallow clone any GitHub repo to temp dir and scan with SonarQube
   app.post<{
     Body: {
       repoUrl?: string;
       projectKey?: string;
       name?: string;
       visibility?: "public" | "private";
+      async?: boolean;
     };
   }>("/api/sonarqube/scan", async (request, reply) => {
     const repoUrl = request.body?.repoUrl?.trim() ?? "";
     const projectKey = request.body?.projectKey?.trim() ?? "";
     const name = request.body?.name?.trim() ?? "";
     const visibility = request.body?.visibility;
+    const runAsync = request.body?.async === true;
 
     if (!repoUrl || !projectKey || !name) {
       return reply.code(400).send({
@@ -383,6 +394,16 @@ async function startServer() {
     }
 
     try {
+      if (runAsync) {
+        const { record, alreadyRunning } = await startGitHubRepositoryScan({
+          repoUrl,
+          projectKey,
+          name,
+          visibility,
+        });
+        return reply.code(alreadyRunning ? 200 : 202).send(record);
+      }
+
       const result = await scanGitHubRepositoryWithSonarQube({
         repoUrl,
         projectKey,
@@ -399,6 +420,28 @@ async function startServer() {
       return reply.code(502).send({ message });
     }
   });
+
+  app.get("/api/sonarqube/scans", async () => {
+    const scans = await getSonarScans();
+    return {
+      total: scans.length,
+      scans,
+    };
+  });
+
+  app.get<{ Querystring: { projectKey?: string } }>(
+    "/api/sonarqube/scan/status",
+    async (request, reply) => {
+      const projectKey = request.query.projectKey?.trim() ?? "";
+      if (!projectKey) {
+        return reply.code(400).send({
+          message: "projectKey query parameter is required.",
+        });
+      }
+      const scan = await getSonarScanStatus(projectKey);
+      return { scan };
+    }
+  );
 
   app.get<{ Querystring: { projectKey?: string } }>(
     "/api/sonarqube/analysis",
@@ -552,10 +595,15 @@ async function startServer() {
 
       try {
         const updatedStatus = setTrackedIssueStatus(issueKey, status);
+        const merge =
+          updatedStatus === "approved"
+            ? await mergeApprovedIssueBranch(issueKey)
+            : undefined;
         return {
           issueKey,
           status: updatedStatus,
-          message: "Issue status updated.",
+          merge,
+          message: merge?.message ?? "Issue status updated.",
         };
       } catch (error) {
         const message =
@@ -739,6 +787,30 @@ async function startServer() {
             ? error.message
             : "Unable to generate morning engineering report.";
         app.log.error({ err: error }, "Morning report generation failed");
+        return reply.code(502).send({ message });
+      }
+    }
+  );
+
+  // Real Tirion AI Companion (read-only ask mode)
+  app.post<{ Body: { question?: string; context?: string } }>(
+    "/api/companion/ask",
+    async (request, reply) => {
+      const question = request.body?.question?.trim() ?? "";
+      if (!question) {
+        return reply.code(400).send({ message: "Question is required." });
+      }
+      try {
+        return await askTirionCompanion({
+          question,
+          context: request.body?.context,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Unable to reach Tirion AI.";
+        app.log.error({ err: error }, "Tirion AI Companion request failed");
         return reply.code(502).send({ message });
       }
     }
