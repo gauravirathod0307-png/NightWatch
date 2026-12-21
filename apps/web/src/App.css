@@ -1,7 +1,7 @@
 @import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap");
 
 :root {
-  font-family: "DM Sans", sans-serif;
+  font-family: "DM Sans", sans-serif, sans-serif;
   color: #edf2f7;
   background: #070707;
   font-synthesis: none;
@@ -17,7 +17,7 @@ button { font: inherit; cursor: pointer; }
 .sidebar { width: 248px; flex-shrink: 0; min-height: 100vh; background: #0d0d0d; border-right: 1px solid #242424; padding: 25px 16px 17px; display: flex; flex-direction: column; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 7px 31px; }
 .brand-icon { width: 39px; height: 39px; display: grid; place-items: center; color: #0a0a0a; background: linear-gradient(135deg,#d6aa45,#c49532); border-radius: 12px; }
-.brand strong { display: block; font: 700 21px "Space Grotesk", sans-serif; letter-spacing: -.8px; }
+.brand strong { display: block; font: 700 21px "Space Grotesk", sans-serif, sans-serif; letter-spacing: -.8px; }
 .brand span { display: block; color: #64758d; font-size: 8px; letter-spacing: 1.35px; margin-top: 3px; }
 .workspace-label,.nav-label { color: #64748b; font-size: 9px; letter-spacing: 1.5px; font-weight: 700; padding: 0 8px 10px; }
 .workspace { display: flex; align-items: center; gap: 9px; padding: 10px 8px; border: 1px solid #26354a; border-radius: 9px; margin-bottom: 31px; }
@@ -55,7 +55,7 @@ nav { display: grid; gap: 5px; }
 .eyebrow { display: flex; align-items: center; gap: 8px; color: #f3cb70; font-size: 9px; font-weight: 700; letter-spacing: 1.7px; margin-bottom: 13px; }
 .eyebrow-line { height: 1px; width: 18px; background: #d6aa45; }
 h1,h2,h3,p { margin-top: 0; }
-h1 { font: 600 29px "Space Grotesk", sans-serif; letter-spacing: -.8px; margin-bottom: 8px; }
+h1 { font: 600 29px "Space Grotesk", sans-serif, sans-serif; letter-spacing: -.8px; margin-bottom: 8px; }
 h1 span { color: #9a86ff; font-size: 22px; }
 .welcome-row p,.section-heading p,.panel-heading p { color: #8190a5; font-size: 11px; margin-bottom: 0; }
 .primary-button { display: flex; align-items: center; gap: 8px; background: linear-gradient(100deg,#d6aa45,#c49532); border: 0; color: #0a0a0a; font-weight: 700; font-size: 11px; padding: 12px 16px; border-radius: 8px; box-shadow: 0 6px 20px rgba(214, 170, 69, 0.22); }
@@ -73,7 +73,7 @@ h1 span { color: #9a86ff; font-size: 22px; }
 .violet { color: #fbbf24; background: rgba(214, 170, 69, 0.14); }
 .green { color: #2dd4bf; background: rgba(196, 149, 50, 0.14); }
 .amber { color: #fb7185; background: rgba(244, 63, 94, 0.14); }
-.stat-value { font: 600 28px "Space Grotesk", sans-serif; margin: 9px 0 5px; letter-spacing: -.7px; }
+.stat-value { font: 600 28px "Space Grotesk", sans-serif, sans-serif; margin: 9px 0 5px; letter-spacing: -.7px; }
 .unit { font-size: 16px; color: #9aa9bb; margin-left: 3px; }
 .stat-foot { display: flex; align-items: center; gap: 6px; color: #8190a5; font-size: 9px; }
 .positive { color: #4bd5a0; display: inline-flex; align-items: center; gap: 2px; font-weight: 600; }
@@ -175,7 +175,7 @@ h1 span { color: #9a86ff; font-size: 22px; }
 .sonar-metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
 .sonar-metric { padding: 12px 13px; border: 1px solid #243549; border-radius: 8px; background: #111e2e; }
 .sonar-metric span { display: block; color: #8190a5; font-size: 9px; margin-bottom: 6px; }
-.sonar-metric strong { display: block; color: #e8edf6; font: 600 18px "Space Grotesk", sans-serif; }
+.sonar-metric strong { display: block; color: #e8edf6; font: 600 18px "Space Grotesk", sans-serif, sans-serif; }
 .repositories-header-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .refresh-repositories-button {
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
@@ -300,7 +300,7 @@ h1 span { color: #9a86ff; font-size: 22px; }
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
   padding: 18px 20px 14px; border-bottom: 1px solid #1e2d40;
 }
-.repo-modal-header h3 { font: 600 15px "Space Grotesk", sans-serif; color: #e8edf6; margin: 0 0 4px; }
+.repo-modal-header h3 { font: 600 15px "Space Grotesk", sans-serif, sans-serif; color: #e8edf6; margin: 0 0 4px; }
 .repo-modal-header p { font-size: 11px; color: #8190a5; margin: 0; }
 .repo-modal-header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .modal-close-button { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid #26384e; border-radius: 6px; background: #132234; color: #9bb0c7; }
@@ -525,7 +525,7 @@ h1 span { color: #9a86ff; font-size: 22px; }
 .report-metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
 .report-metric { min-width: 0; padding: 11px 12px; border: 1px solid #292929; border-radius: 8px; background: #151515; }
 .report-metric span { display: block; color: #8491a0; font-size: 9px; margin-bottom: 7px; }
-.report-metric strong { color: #edf2f7; font: 600 20px "Space Grotesk", sans-serif; }
+.report-metric strong { color: #edf2f7; font: 600 20px "Space Grotesk", sans-serif, sans-serif; }
 .report-metric .report-danger { color: #f49393; }
 .report-activity-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 11px 2px; border-bottom: 1px solid #252525; color: #8795a5; font-size: 9px; }
 .report-activity-row > span:first-child { display: inline-flex; align-items: center; gap: 6px; color: #b8c3cf; }
