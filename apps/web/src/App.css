@@ -73,7 +73,7 @@ h1 span { color: #9a86ff; font-size: 22px; }
 .violet { color: #fbbf24; background: rgba(214, 170, 69, 0.14); }
 .green { color: #2dd4bf; background: rgba(196, 149, 50, 0.14); }
 .amber { color: #fb7185; background: rgba(244, 63, 94, 0.14); }
-.stat-value { font: 600 28px "Space Grotesk"; margin: 9px 0 5px; letter-spacing: -.7px; }
+.stat-value { font: 600 28px "Space Grotesk", sans-serif; margin: 9px 0 5px; letter-spacing: -.7px; }
 .unit { font-size: 16px; color: #9aa9bb; margin-left: 3px; }
 .stat-foot { display: flex; align-items: center; gap: 6px; color: #8190a5; font-size: 9px; }
 .positive { color: #4bd5a0; display: inline-flex; align-items: center; gap: 2px; font-weight: 600; }
