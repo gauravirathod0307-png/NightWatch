@@ -1,4 +1,6 @@
-const API_BASE_URL = "http://localhost:3000";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL?.trim() || "http://localhost:3000"
+).replace(/\/+$/, "");
 
 export interface HealthResponse {
   status: string;
@@ -245,7 +247,14 @@ async function apiRequest<T>(
   path: string,
   init?: RequestInit
 ): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, init);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, init);
+  } catch {
+    throw new Error(
+      `Cannot reach the NightForge API at ${API_BASE_URL}. Check that the API is running and that VITE_API_BASE_URL points to an address reachable by this browser.`
+    );
+  }
 
   if (!response.ok) {
     let message = `API request failed (${response.status})`;

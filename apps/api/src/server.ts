@@ -245,8 +245,14 @@ async function getGitHubRepositories(): Promise<GitHubRepository[]> {
 }
 
 async function startServer() {
+  const configuredCorsOrigins = process.env.API_CORS_ORIGINS
+    ?.split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
   await app.register(cors, {
-    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
+    origin: configuredCorsOrigins?.length
+      ? configuredCorsOrigins
+      : ["http://localhost:5173", "http://127.0.0.1:5173"],
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
   });
