@@ -506,6 +506,34 @@ function App() {
           response.merge.message
         );
       }
+
+      if (newStatus === "approved" || newStatus === "skipped") {
+        const reportProjectKey =
+          priorityQueue?.projectKey ||
+          sonarAnalysis?.projectKey ||
+          sonarProjectKeyInput.trim() ||
+          undefined;
+        setGeneratingReport(true);
+        try {
+          const refreshedReport = await generateMorningReport(reportProjectKey);
+          setMorningReport(refreshedReport);
+          if (newStatus === "approved") setIsMorningReportOpen(true);
+        } catch (reportError) {
+          const message =
+            reportError instanceof Error
+              ? reportError.message
+              : "Unable to refresh the morning report.";
+          pushNotification(
+            "error",
+            newStatus === "approved"
+              ? "Issue approved; report refresh failed"
+              : "Issue rejected; report refresh failed",
+            message
+          );
+        } finally {
+          setGeneratingReport(false);
+        }
+      }
       return true;
     } catch (error) {
       const msg =
@@ -2421,7 +2449,6 @@ function App() {
                   className="repository-state empty"
                   role="region"
                   aria-label="Tirion run completed"
-                  tabIndex={0}
                 >
                   <CheckCircle2 size={16} />
                   <div>
